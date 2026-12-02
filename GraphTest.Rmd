@@ -1,0 +1,40 @@
+---
+title: "GraphTest"
+author: "Floris Menninga"
+output:
+  pdf_document: default
+  html_document:
+
+    toc: true
+    toc_depth: '3'
+    number_sections: true
+    df_print: paged
+---
+
+This notebook contains experiments with graphs etc. for later use in the real shiny app.
+
+```{r}
+library(tidyverse)
+```
+
+
+
+
+Loading the metadata files:
+```{r}
+
+sample_metadata_df <- read_table(file = "Data/sample_metadata.tsv")
+
+field_layout_df <- read_table("Data/field_layout.csv")
+
+#sample_metadata_df_header <- read_table(file = "Data/sample_metadata.tsv", nrows=2)
+
+
+
+```
+
+```{r}
+
+
+```
+

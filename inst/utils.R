@@ -1,0 +1,1162 @@
+library(tidyverse)
+library(dbplyr) # To make SQL queries for the database.
+library(RSQLite) # To connect to the SQL database
+library(phyloseq)
+library('here')
+library(plotly)
+library(DBI)
+library(data.table)
+
+# ---- The published tables ---------------------------------------------------------------
+# pipeline/run.R writes pipeline/out/dashboard.sqlite and pipeline/composition.R writes the pie
+# table next to its figures. Those stay in the pipeline repo: KCBBE_DIR points at its root, or it
+# is found by name next to this checkout.
+
+TAX_RANKS <- c("kingdom", "phylum", "class", "order", "family", "genus")
+TAX_RANK_COLOURS <- c("#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2", "#937860", "#DA8BC3")
+
+# One colour per farming arm, as pipeline/plots_theme.R fixes them across the figures.
+FARM_LEVELS <- c("conventional", "regenerative", "2024 baseline")
+FARM_COLOURS <- c(conventional = "#0072B2", regenerative = "#009E73", "2024 baseline" = "#b0b7bd")
+FARM_SHAPES <- c(conventional = 16, regenerative = 17, "2024 baseline" = 1)
+ALPHA_METRICS <- c(Shannon = "shannon", Evenness = "evenness",
+                   "Observed features" = "observed_features", "Faith's PD" = "faith_pd")
+TREE_TOP <- 300
+HEAT_TOP <- 250      # most abundant ASVs drawn as heat map rows
+BAR_TOP <- 12        # phyla drawn as themselves per bar set; the rest folds into "other"
+
+PIPE_REPO <- "KCBBE_Datadashboard"
+
+#' A directory holding the published pipeline output this dashboard reads.
+published <- function(dir) {
+    file.exists(file.path(dir, "pipeline", "out", "dashboard.sqlite"))
+}
+
+pipe_root <- local({
+    hit <- NULL
+    function() {
+        if (is.null(hit)) {
+            for (d in c(Sys.getenv("KCBBE_DIR"), here::here(), getwd(),
+                        system.file(package = "kcbbedashboard"))) {
+                if (!nzchar(d)) next
+                p <- normalizePath(d, mustWork = FALSE)
+                for (k in 1:6) {
+                    if (published(p)) {
+                        hit <<- p; break
+                    }
+                    sibling <- normalizePath(file.path(dirname(p), PIPE_REPO), mustWork = FALSE)
+                    if (published(sibling)) {
+                        hit <<- sibling; break
+                    }
+                    p <- dirname(p)
+                }
+                if (!is.null(hit)) break
+            }
+            if (is.null(hit)) {
+                stop("no pipeline/out/dashboard.sqlite found - set KCBBE_DIR to the root of the ",
+                     PIPE_REPO, " checkout that holds the published pipeline output")
+            }
+        }
+        hit
+    }
+})
+
+#' One query against the published tables.
+sql <- function(stmt, params = NULL) {
+    con <- dbConnect(RSQLite::SQLite(),
+                     file.path(pipe_root(), "pipeline", "out", "dashboard.sqlite"))
+    on.exit(dbDisconnect(con))
+    as.data.table(dbGetQuery(con, stmt, params = params))
+}
+
+#' The libraries of an amplicon and farming arm ("" = both arms).
+tax_rows <- function(amp, arm = "") {
+    where <- "amplicon = ?"; params <- list(amp)
+    if (nzchar(arm)) {
+        where <- paste(where, "AND farming_practices = ?"); params <- c(params, arm)
+    }
+    sql(sprintf("SELECT sample_id FROM samples WHERE %s ORDER BY sampling_date, sample_id",
+                where), params)
+}
+
+#' A farming arm as a factor, the 2024 baseline named as what it is.
+farm_arm <- function(x) factor(fifelse(nzchar(x), x, "2024 baseline"), levels = FARM_LEVELS)
+
+#' Kingdom to genus flows of the reads of a set of libraries, as pipeline/empress/sankey.py draws
+#' them: the top `top` taxa of the deepest rank, each drawn along the ranks its lineage reaches.
+sankey_plot <- function(sample_ids, amp, top, label) {
+    x <- sql(sprintf(paste0(
+        "SELECT t.kingdom, t.phylum, t.class, t.\"order\", t.family, t.genus, SUM(a.reads) AS reads",
+        " FROM taxa_abundance a JOIN taxa t ON t.amplicon = a.amplicon",
+        "   AND t.rank = a.rank AND t.taxon = a.taxon",
+        " WHERE a.amplicon = ? AND a.scope = 'sample' AND a.rank = 'genus'",
+        "   AND a.scope_id IN (%s) GROUP BY 1, 2, 3, 4, 5, 6"),
+        paste(rep("?", length(sample_ids)), collapse = ", ")),
+        c(list(amp), as.list(sample_ids)))
+    reads_all <- sum(x$reads)
+    x[, depth := apply(.SD, 1L, function(v) max(c(0L, which(nzchar(v))))), .SDcols = TAX_RANKS]
+    setorder(x, -reads)
+    x <- x[depth > 1L][seq_len(min(top, .N))]
+    x[, pct := 100 * reads / reads_all]
+    links <- rbindlist(lapply(seq_along(TAX_RANKS)[-length(TAX_RANKS)], function(i) {
+        d <- x[depth > i, c(TAX_RANKS[i], TAX_RANKS[i + 1L], "pct"), with = FALSE]
+        setnames(d, c("from", "to", "pct")); d[, `:=`(from_rank = i, to_rank = i + 1L)]
+        d[, .(pct = sum(pct)), by = c("from", "from_rank", "to", "to_rank")]
+    }))
+    nodes <- unique(rbind(links[, .(rank = from_rank, taxon = from)],
+                          links[, .(rank = to_rank, taxon = to)]))
+    weight <- rbind(links[, .(rank = from_rank, taxon = from, pct)],
+                    links[, .(rank = to_rank, taxon = to, pct)])[, .(weight = sum(pct)),
+                                                                 by = c("rank", "taxon")]
+    setorder(merge(nodes, weight, by = c("rank", "taxon")), rank, -weight)
+    id <- setNames(seq_len(nrow(nodes)), paste0(nodes$rank, nodes$taxon))
+    colour <- TAX_RANK_COLOURS[(nodes$rank - 1L) %% length(TAX_RANK_COLOURS) + 1L]
+
+    plot_ly() |>
+        add_trace(type = "sankey", arrangement = "snap", valueformat = ".1f",
+                  node = list(label = paste0(nodes$taxon, " \u00b7 ", TAX_RANKS[nodes$rank]),
+                              color = colour, pad = 14, thickness = 16,
+                              hovertemplate = "%{label}<br>%{value:.1f} % of the selection<extra></extra>"),
+                  link = list(source = id[paste0(links$from_rank, links$from)],
+                              target = id[paste0(links$to_rank, links$to)],
+                              value = links$pct,
+                              color = paste0(colour[id[paste0(links$from_rank, links$from)]], "59"),
+                              hovertemplate = paste0("%{source.label} &#8594; %{target.label}",
+                                                     "<br>%{value:.1f} % of the selection<extra></extra>"))) |>
+        layout(font = list(size = 11), margin = list(l = 20, r = 20, t = 60, b = 20),
+               title = list(x = 0.5,
+                            text = sprintf("%s: %d taxa, %.0f%% of the reads", label,
+                                           nrow(nodes), sum(x$pct))))
+}
+
+#' composition.csv as pipeline/composition.R writes it, read once per session.
+comp_tbl <- local({
+    cached <- NULL
+    function() {
+        if (is.null(cached)) {
+            f <- file.path(pipe_root(), "pipeline", "plots", "composition", "composition.csv")
+            if (!file.exists(f)) {
+                stop(f, " is missing - run Rscript pipeline/composition.R")
+            }
+            cached <<- as.data.table(read.csv(f))
+        }
+        cached
+    }
+})
+
+#' One library's composition as a pie: the top `top` taxa and the rest folded into "other", with
+#' the Set2 colours and the slice order pipeline/composition.R gives them.
+pie_plot <- function(amp, sample_id, top) {
+    comp <- comp_tbl()
+    x <- comp[amplicon == amp & scope_id == sample_id, .(reads = sum(reads)), by = "taxon"]
+    shiny::validate(shiny::need(nrow(x) > 0,
+                        paste(amp, sample_id, "is not in composition.csv")))
+    if (nrow(x) > top) {
+        x <- rbindlist(list(x[seq_len(top)], x[, .(taxon = "other", reads = sum(reads))]))
+    }
+    setorder(x, -reads)
+    ramp <- comp[amplicon == amp, .(reads = sum(reads)), by = "taxon"]
+    setorder(ramp, -reads)
+    colour <- setNames(colorRampPalette(RColorBrewer::brewer.pal(8, "Set2"))(nrow(ramp)), ramp$taxon)
+
+    plot_ly(labels = x$taxon, values = x$reads, type = "pie", sort = FALSE, direction = "clockwise",
+            hole = 0, marker = list(colors = colour[x$taxon]),
+            textinfo = "label+percent",
+            hovertemplate = "%{label}<br>%{percent}<br>%{value:,.0f} reads<extra></extra>") |>
+        layout(showlegend = FALSE, margin = list(l = 10, r = 10, t = 60, b = 10),
+               title = list(x = 0.5,
+                            text = sprintf("%s \u00b7 %s \u00b7 %s", amp, sample_id,
+                                           unique(comp[amplicon == amp]$rank))))
+}
+
+# ---- The real community -----------------------------------------------------------------
+# pipeline/empress/run.sh writes the ASV table, its lineage and the phylogeny the tree plot
+# needs; the published samples table carries the metadata and the alpha metrics.
+
+TAXONOMY_RANKS <- c("Domain", "Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species")
+
+#' The run as a phyloseq object: ASVs x libraries, lineage, phylogeny and library metadata.
+ps_real <- local({
+    cache <- list()
+    function(amp) {
+        if (is.null(cache[[amp]])) {
+            f <- file.path(pipe_root(), "pipeline", "empress", "out", amp,
+                           c("feature-table.tsv", "taxonomy.tsv", "tree.nwk"))
+            shiny::validate(shiny::need(all(file.exists(f)),
+                            paste("No", amp, "files in pipeline/empress/out -",
+                                  "run pipeline/empress/run.sh")))
+            tab <- fread(f[1], sep = "\t", skip = 1, comment.char = "")
+            otu <- as.matrix(tab[, -1L])
+            rownames(otu) <- copy(tab[[1L]])
+            tx <- fread(f[2], sep = "\t")
+            lin <- strsplit(as.character(tx$Taxon), ";")
+            tax <- do.call(rbind, lapply(lin, function(v)
+                vapply(seq_along(TAXONOMY_RANKS),
+                       function(i) if (i <= length(v)) sub("^[a-z]__", "", v[i]) else "",
+                       character(1))))
+            rownames(tax) <- as.character(tx[[1L]])
+            colnames(tax) <- TAXONOMY_RANKS
+            tree <- ape::read.tree(f[3])
+            keep <- Reduce(intersect, list(rownames(otu), rownames(tax), tree$tip.label))
+            tree <- ape::keep.tip(tree, keep)
+            s <- as.data.frame(sql(paste0("SELECT sample_id, sampling_date, year, farming_practices, block,",
+                                          " covered_crop, plot_date_unit FROM samples WHERE amplicon = ?",
+                                          " ORDER BY sampling_date, sample_id"), list(amp)))
+            rownames(s) <- s$sample_id
+            s$arm <- farm_arm(s$farming_practices)
+            cache[[amp]] <<- phyloseq::merge_phyloseq(
+                phyloseq::otu_table(otu[keep, rownames(s), drop = FALSE], taxa_are_rows = TRUE),
+                phyloseq::tax_table(tax[keep, , drop = FALSE]),
+                phyloseq::phy_tree(tree), phyloseq::sample_data(s))
+        }
+        cache[[amp]]
+    }
+})
+
+#' Phylogeny of the most abundant ASVs - all ~22,000 tips tell a reader nothing.
+tree_plot <- function(amp, top = TREE_TOP) {
+    p <- ps_real(amp)
+    p <- phyloseq::prune_taxa(head(names(sort(phyloseq::taxa_sums(p), TRUE)), top), p)
+    phyloseq::plot_tree(p, color = "Phylum", shape = "arm", size = "abundance",
+                        title = sprintf("%s: %d most abundant ASVs", amp, top)) +
+        ggplot2::scale_shape_manual(values = FARM_SHAPES, name = NULL, drop = FALSE)
+}
+
+#' Every library as one bar of its published phylum composition - glomming 22,000 ASVs inside
+#' phyloseq costs ten seconds a draw, summing the published table does not.
+bar_plot <- function(amp) {
+    x <- sql(paste0("SELECT scope_id AS sample_id, taxon, reads FROM taxa_abundance",
+                    " WHERE amplicon = ? AND scope = 'sample' AND rank = 'phylum'"), list(amp))
+    big <- x[, .(reads = sum(reads)), by = "taxon"][order(-reads)][seq_len(BAR_TOP)]$taxon
+    x[, taxon := fifelse(taxon %in% big, taxon, "other")]
+    x <- x[, .(reads = sum(reads)), by = .(sample_id, taxon)]
+    wide <- dcast(x, taxon ~ sample_id, value.var = "reads", fill = 0L)
+    m <- as.matrix(wide[, -1L]); rownames(m) <- wide$taxon
+    s <- as.data.frame(sql(paste0("SELECT sample_id, sampling_date, farming_practices",
+                                  " FROM samples WHERE amplicon = ?",
+                                  " ORDER BY sampling_date, sample_id"), list(amp)))
+    rownames(s) <- s$sample_id
+    s <- s[intersect(rownames(s), colnames(m)), ]   # a library with no published row is not a bar
+    s$arm <- farm_arm(s$farming_practices)
+    p <- phyloseq::merge_phyloseq(
+        phyloseq::otu_table(m[, rownames(s), drop = FALSE], taxa_are_rows = TRUE),
+        phyloseq::tax_table(matrix(wide$taxon, ncol = 1L, dimnames = list(wide$taxon, "Phylum"))),
+        phyloseq::sample_data(s))
+    phyloseq::plot_bar(phyloseq::transform_sample_counts(p, function(x) 100 * x / sum(x)),
+                       x = "sample_id", fill = "Phylum",
+                       title = sprintf("%s: composition per library, phylum level", amp)) +
+        ggplot2::labs(x = NULL, y = "% of the library") +
+        ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, size = 5))
+}
+
+#' The libraries in the pipeline's own ordination: beta_ordination under the primary distance of
+#' the amplicon, so the axes are the ones the 20_beta figures use, not a fresh PCoA.
+ord_plot <- function(amp) {
+    o <- sql(paste0("SELECT o.sample_id, o.pc1, o.pc2, s.farming_practices, s.sampling_date,",
+                    " s.primary_distance FROM samples s JOIN beta_ordination o",
+                    " ON o.amplicon = s.amplicon AND o.sample_id = s.sample_id",
+                    "   AND o.distance = s.primary_distance WHERE s.amplicon = ?"), list(amp))
+    shiny::validate(shiny::need(nrow(o) > 0, paste("No published ordination for", amp)))
+    var <- sql(paste0("SELECT axis, var_explained FROM beta_axes WHERE amplicon = ? AND axis <= 2",
+                      " AND distance = (SELECT primary_distance FROM samples WHERE amplicon = ? LIMIT 1)"),
+               list(amp, amp))
+    axis_lab <- function(i) sprintf("PC%d (%.1f%%)", i, var$var_explained[var$axis == i])
+    o[, arm := farm_arm(farming_practices)]
+    ggplot(o, aes(pc1, pc2, colour = arm, shape = sampling_date)) + geom_point(size = 3) +
+        scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        labs(x = axis_lab(1L), y = axis_lab(2L), shape = "sampling date",
+             title = sprintf("%s: libraries, %s", amp, unique(o$primary_distance))) +
+        theme_bw()
+}
+
+#' The most abundant ASVs over the libraries, in date order with the arm in the column label, so
+#' which ASVs carry which library is readable. ASV names are left off: 250 hashes nobody can read.
+#' Glomming to genus first is not an option here, that alone costs ten seconds.
+heat_plot <- function(amp, top = HEAT_TOP) {
+    p <- ps_real(amp)
+    p <- phyloseq::prune_taxa(head(names(sort(phyloseq::taxa_sums(p), TRUE)), top), p)
+    phyloseq::plot_heatmap(p, sample.label = "arm", sample.order = phyloseq::sample_names(p),
+                           title = sprintf("%s: %d most abundant ASVs", amp, top)) +
+        ggplot2::labs(y = "ASV") +
+        ggplot2::theme(axis.text.y = ggplot2::element_blank())
+}
+
+#' One published alpha metric, one point per library, one box per sampling date and arm.
+alpha_plot <- function(amp, metric) {
+    label <- if (metric %in% names(ALPHA_METRICS)) metric else names(ALPHA_METRICS)[1]
+    s <- sql(sprintf(paste0("SELECT sampling_date, farming_practices, %s AS value",
+                            " FROM samples WHERE amplicon = ?"), unname(ALPHA_METRICS[label])),
+             list(amp))
+    s <- s[!is.na(value)]
+    shiny::validate(shiny::need(nrow(s) > 0,
+                        sprintf("%s publishes no %s", amp, label)))
+    s[, arm := farm_arm(farming_practices)]
+    s[, cell := interaction(sampling_date, arm, sep = " \u00b7 ", drop = TRUE)]
+    ggplot(s, aes(cell, value, colour = arm, shape = arm)) +
+        geom_boxplot(fill = NA, outlier.shape = NA) + geom_jitter(width = 0.12, size = 1.8) +
+        scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        scale_shape_manual(values = FARM_SHAPES, name = NULL, drop = FALSE) +
+        labs(x = NULL, y = label, title = sprintf("%s: %s per library", amp, label)) +
+        theme_bw() + theme(axis.text.x = element_text(angle = 30, hjust = 1))
+}
+
+# ---- Quality control ---------------------------------------------------------------------
+# The dashboard half of the pipeline's overview: how the libraries were made and where they
+# failed. pipeline/00_overview.R draws the same figures once, for the manuscript and its figure
+# audit; these rebuild them here from the published tables rather than from those PNGs, so the
+# reader can put one amplicon, one arm or one sampling date in the picture and still be reading
+# numbers off the same run. The two stay in step through pipeline/out/dashboard.sqlite, which is
+# why a rerun of Rscript pipeline/run.R is all this tab ever needs.
+#
+# Two colour rules carry over from pipeline/plots_theme.R: the farming arms keep the blue and
+# green they have in every other figure of this dashboard, and vermillion means flagged and never
+# an arm. The step palettes belong to their own legends and say nothing about farming.
+#
+# What a figure means goes in the card under it (inst/ui.R) rather than in a plot caption: a
+# caption cannot wrap, so a long one is cut off at the right edge of a narrow card.
+
+# Where the QC tab starts grading; the tab's sliders move the figure and the flag table together,
+# so a reader cannot get a Nanodrop panel and a flag list that disagree about the threshold.
+# The ranges accepted as pure DNA in the methods literature: 1.8 to 2.0 for A260/280, 1.8 to 2.2
+# for A260/230, where a low A260/230 points at phenol, salt, protein or polysaccharide carryover.
+QC_BAND_DEFAULT <- c(1.80, 2.00)
+QC_A230_DEFAULT <- 1.80
+# A dashboard caution, not the pipeline's exclusion rule: the pipeline excludes a library that
+# cannot supply the shared rarefied depth, which is a different line and is reported as an error.
+QC_THIN <- 0.25                    # "shallow": a kept library under a quarter of the median depth
+QC_FLAG_COLOUR <- c(kept = "grey62", flagged = "#d55e00")
+QC_SEVERITY <- c(passed = 0L, info = 1L, warning = 2L, error = 3L)
+# The share of its input each library kept at a step, in the order the steps run: the names are
+# what a reader sees, the values are the published columns.
+QC_YIELD <- c("04 trim primers" = "pct_trimmed", "04b ITSxpress" = "pct_itsxpress",
+              "06 DADA2 denoise" = "pct_denoised", "08 filter" = "pct_filtered")
+# The steps whose log the tab shows: 03 to 10 is the production of the libraries. Step 11 is
+# differential abundance, which is a result and not a quality control, so it stays in Statistics.
+QC_STEPS <- c("03_import", "04_trim_primers", "04b_itsxpress", "05_trunc_len", "06_denoise",
+              "07_taxonomy", "08_filter", "09_phylogeny", "10_diversity")
+# The same stages as a reader of the tables meets them: technical names, spaced out so a row label
+# is not a file name. A stage the published table adds later falls back to its own name with
+# spaces, so the log can never show a blank row label.
+QC_STEP_LABELS <- c(
+    "03_import" = "03 import",
+    "04_trim_primers" = "04 trim primers",
+    "04b_itsxpress" = "04b ITSxpress",
+    "05_trunc_len" = "05 truncation length",
+    "06_denoise" = "06 denoise (DADA2)",
+    "07_taxonomy" = "07 taxonomy",
+    "08_filter" = "08 filter",
+    "09_phylogeny" = "09 phylogeny",
+    "10_diversity" = "10 diversity")
+
+fmt_int <- function(x) {
+    out <- rep("-", length(x))
+    ok <- !is.na(x)
+    out[ok] <- formatC(as.numeric(x)[ok], format = "d", big.mark = ",")
+    out
+}
+
+#' Column widths for a DT table on this tab, in pixels; `right` are the columns to right-align.
+#'
+#' DT sizes the columns itself unless told not to, and on a table with a wide text column that
+#' sizing squeezes every column into the card, so a library id breaks into three lines and a row
+#' ends up eight lines tall. The widths here add up wider than the card on purpose: both tables
+#' carry scrollX, and a row that stays one line tall is worth the scroll.
+dt_widths <- function(w, right = integer()) {
+    Map(function(px, i) list(targets = i - 1L, width = sprintf("%dpx", px),
+                             className = if ((i - 1L) %in% (right - 1L)) "dt-right" else "dt-left"),
+        w, seq_along(w))
+}
+
+#' The libraries the QC tab draws, straight out of the published samples table.
+#'
+#' amp "both" keeps both amplicons, arm "" keeps both arms together with the 2024 baseline (which
+#' the table stores as an empty farming_practices), dates "" or empty keeps every sampling date.
+#' Hiding what step 10 called a failed library is a filter and not a silent default, because it is
+#' the one filter that moves every median on the page - a reader wondering why a median moved
+#' should find the switch that moved it.
+qc_rows <- function(amp = "both", arm = "", dates = "", keep_failed = TRUE) {
+    where <- "1 = 1"
+    params <- list()
+    if (!identical(amp, "both")) {
+        where <- paste(where, "AND amplicon = ?")
+        params <- c(params, list(amp))
+    }
+    if (length(arm) == 1L && nzchar(arm)) {
+        where <- paste(where, "AND farming_practices = ?")
+        params <- c(params, list(if (identical(arm, "2024 baseline")) "" else arm))
+    }
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) {
+        where <- paste(where, sprintf("AND sampling_date IN (%s)",
+                                      paste(rep("?", length(dates)), collapse = ", ")))
+        params <- c(params, as.list(dates))
+    }
+    x <- sql(sprintf(paste0("SELECT amplicon, sample_id, sampling_date, year, sample_type, block,",
+                            " plot_date_unit, farming_practices, raw_reads, read_pairs_trimmed,",
+                            " pct_trimmed, read_pairs_itsxpress, pct_itsxpress, reads_denoised,",
+                            " pct_denoised, reads_filtered, pct_filtered, rarefied_at,",
+                            " excluded_as_outlier, gDNA_concentration, A260_A280, A260_A230",
+                            " FROM samples WHERE %s ORDER BY sampling_date, sample_id, amplicon"),
+                     where),
+             if (length(params)) params else NULL)
+    shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
+    x[, arm := farm_arm(farming_practices)]
+    x[, failed := as.integer(excluded_as_outlier)]
+    x[is.na(failed), failed := 0L]
+    if (!keep_failed) x <- x[failed == 0L]
+    shiny::validate(shiny::need(nrow(x) > 0,
+                                "Nothing is left after hiding the libraries that were set aside."))
+    x[]
+}
+
+#' The sampling dates the date filter offers, for the amplicon currently in view.
+qc_dates <- function(amp = "both") {
+    if (identical(amp, "both")) {
+        sql("SELECT DISTINCT sampling_date FROM samples ORDER BY sampling_date")[[1L]]
+    } else {
+        sql("SELECT DISTINCT sampling_date FROM samples WHERE amplicon = ? ORDER BY sampling_date",
+            list(amp))[[1L]]
+    }
+}
+
+# The pipeline's figure theme, as near as the dashboard needs it: no minor grid, angled x labels.
+qc_theme <- function(base = 11) {
+    theme_bw(base_size = base) +
+        theme(panel.grid.minor = element_blank(),
+              axis.text.x = element_text(angle = 30, hjust = 1),
+              strip.background = element_rect(fill = "grey95", colour = NA),
+              plot.title = element_text(face = "bold"),
+              plot.subtitle = element_text(size = base - 1, colour = "grey30"),
+              legend.key = element_blank())
+}
+
+#' One facet per amplicon, but only when the filter left more than one on the page.
+qc_facet <- function(p, x, scales = "free_x") {
+    if (uniqueN(x$amplicon) > 1L) p + facet_wrap(~ amplicon, scales = scales) else p
+}
+
+#' The shared sequencing depth: what step 10 rarefied the libraries it kept to, per amplicon.
+qc_depth_used <- function(x) x[, .(depth = max(rarefied_at, na.rm = TRUE)), by = "amplicon"]
+
+#' Reads at every stage the libraries passed through, summed per amplicon.
+flow_plot <- function(x) {
+    imp <- x$raw_reads
+    trim <- fifelse(is.na(x$read_pairs_trimmed), x$raw_reads, x$read_pairs_trimmed)
+    itsx <- fifelse(is.na(x$read_pairs_itsxpress), trim, x$read_pairs_itsxpress)
+    st <- rbindlist(list(
+        data.table(amplicon = x$amplicon, stage = "imported", reads = imp),
+        data.table(amplicon = x$amplicon, stage = "trimmed", reads = trim),
+        data.table(amplicon = x$amplicon, stage = "ITSxpress", reads = itsx),
+        data.table(amplicon = x$amplicon, stage = "denoised", reads = x$reads_denoised),
+        data.table(amplicon = x$amplicon, stage = "filtered", reads = x$reads_filtered),
+        data.table(amplicon = x$amplicon, stage = "rarefied",
+                   reads = pmin(x$reads_filtered, x$rarefied_at, na.rm = TRUE))))
+    fl <- st[, .(reads = sum(reads, na.rm = TRUE)), by = .(amplicon, stage)]
+    fl[, stage := factor(stage, levels = unique(stage))]
+    p <- ggplot(fl, aes(stage, reads / 1e6, fill = stage)) +
+        geom_col() +
+        geom_text(aes(label = sprintf("%.1f", reads / 1e6)), vjust = -0.6, size = 3.2) +
+        scale_fill_brewer(palette = "YlGnBu", guide = "none") +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.16))) +
+        labs(x = NULL, y = "million reads",
+             title = "Read flow, from import to the shared depth",
+             subtitle = "One bar per stage, summed over the libraries shown") +
+        qc_theme()
+    qc_facet(p, x, scales = "free_y")
+}
+
+#' Sequencing depth per library, with the filtered count outlined on top of the imported one.
+#'
+#' Both amplicons share the x order, because one library id belongs to both amplicons: a column is
+#' then the same plot core in both panels, which is what shows a library that sequenced well on one
+#' marker and badly on the other. The ITS libraries span four orders of magnitude, so the log
+#' switch is not decoration.
+depth_plot <- function(x, log_y = FALSE, sort = "depth") {
+    d <- copy(x)
+    if (identical(sort, "depth")) {
+        d[, ord := -sum(raw_reads, na.rm = TRUE), by = "sample_id"]
+        setorder(d, ord, amplicon, sample_id)
+    } else {
+        setorder(d, sampling_date, sample_id, amplicon)
+    }
+    d[, lab := factor(sample_id, levels = unique(sample_id))]
+    rd <- qc_depth_used(d)
+    p <- ggplot(d, aes(lab, raw_reads / 1000, fill = arm)) +
+        geom_col() +
+        geom_col(aes(y = reads_filtered / 1000), fill = NA, colour = "black", linewidth = 0.2) +
+        geom_hline(data = rd, aes(yintercept = depth / 1000, linetype = "rarefied to here"),
+                   colour = "grey25", linewidth = 0.4) +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd") +
+        scale_linetype_manual(values = c("rarefied to here" = 2), name = NULL) +
+        labs(x = NULL, y = if (log_y) "read pairs (thousands, log10)" else "read pairs (thousands)",
+             title = "Sequencing depth per library",
+             subtitle = sprintf("%s libraries, %s", nrow(d),
+                                if (identical(sort, "depth")) "deepest first"
+                                else "in the field's own order")) +
+        qc_theme(10)
+    if (log_y) p <- p + scale_y_log10(breaks = 10 ^ c(-1, 0, 1, 2, 3))
+    p <- p + theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 5))
+    qc_facet(p, d)
+}
+
+#' What share of its input each library kept at each step, as a distribution over the libraries.
+yield_plot <- function(x) {
+    long <- data.table::melt(copy(x[, c("amplicon", "sample_id", unname(QC_YIELD)), with = FALSE]),
+                            id.vars = c("amplicon", "sample_id"),
+                            variable.name = "step", value.name = "pct")
+    long <- long[!is.na(pct)]
+    long[, step := names(QC_YIELD)[match(as.character(step), unname(QC_YIELD))]]
+    shiny::validate(shiny::need(nrow(long) > 0, "These libraries have no per-stage numbers to show."))
+    # Only the steps this selection actually has: keeping the full level list would draw an empty
+    # ITSxpress slot in a 16S panel, which reads as a step that kept nothing rather than a step
+    # that does not exist for this marker.
+    long[, step := factor(step, levels = names(QC_YIELD)[names(QC_YIELD) %in% unique(step)])]
+    # The medians are per amplicon as well: a shared median would print the ITS number over the
+    # 16S box, and the two markers are the one thing here that never shares a depth.
+    med <- long[, .(m = median(pct, na.rm = TRUE)), by = c("amplicon", "step")]
+    p <- ggplot(long, aes(step, pct, fill = step)) +
+        geom_boxplot(outlier.size = 0.8) +
+        geom_text(data = med, aes(x = step, y = m, label = sprintf("%.0f%%", m)),
+                  vjust = -1.3, size = 3, inherit.aes = FALSE) +
+        scale_fill_viridis_d(name = NULL, end = 0.85) +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+        labs(x = NULL, y = "% of the input kept",
+             title = "Yield per stage",
+             subtitle = "One box per stage over the libraries shown; the number above it is the median") +
+        qc_theme()
+    qc_facet(p, x)
+}
+
+#' The libraries step 10 dropped, against the libraries it kept.
+failed_plot <- function(x, log_y = FALSE) {
+    d <- copy(x)[, flag := factor(fifelse(failed == 1L, "flagged", "kept"),
+                                  levels = c("kept", "flagged"))]
+    rd <- qc_depth_used(d)
+    dr <- d[failed == 1L]
+    sub <- if (nrow(dr)) {
+        sprintf(paste("%d of the %d libraries shown have fewer reads than the shared depth and",
+                      "carry no diversity numbers: %s"),
+                nrow(dr), nrow(d), paste(sprintf("%s %s", dr$amplicon, dr$sample_id),
+                                         collapse = ", "))
+    } else {
+        sprintf("None of the %d libraries shown fell below the shared depth", nrow(d))
+    }
+    p <- ggplot(d, aes(flag, reads_filtered / 1000, fill = flag)) +
+        geom_boxplot() + geom_jitter(width = 0.15, size = 1.6, alpha = 0.8) +
+        geom_hline(data = rd, aes(yintercept = depth / 1000, linetype = "rarefied to here"),
+                   colour = "grey25", linewidth = 0.4) +
+        scale_x_discrete(labels = c("kept", "excluded")) +
+        scale_fill_manual(values = QC_FLAG_COLOUR, breaks = c("kept", "flagged"),
+                          labels = c("kept", "excluded: below the shared depth"),
+                          name = NULL, drop = FALSE) +
+        scale_linetype_manual(values = c("rarefied to here" = 2), name = NULL) +
+        labs(x = "library", y = if (log_y) "filtered reads (thousands, log10)" else
+             "filtered reads (thousands)",
+             title = "Failed libraries and the shared sequencing depth", subtitle = sub) +
+        qc_theme()
+    if (log_y) p <- p + scale_y_log10(breaks = 10 ^ c(-1, 0, 1, 2, 3))
+    qc_facet(p, x)
+}
+
+#' Nanodrop purity of the DNA extracts, one point per field sample.
+#'
+#' A field sample contributes two libraries (16S and ITS) that share one extract, so the points are
+#' deduplicated by library id: the reading belongs to the extract, not to the amplicon. These are
+#' the extract readings the pipeline publishes in the samples table (step 02 rescaled the ones the
+#' field sheet wrote at a thousand-fold scale); the PCR-product readings of the sequencing-run sheet
+#' are a different pair, and most libraries have no usable one.
+nanodrop_plot <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
+    if (length(band) != 2L || any(is.na(band))) band <- QC_BAND_DEFAULT
+    if (length(a230_min) != 1L || is.na(a230_min)) a230_min <- QC_A230_DEFAULT
+    d <- unique(copy(x)[!is.na(A260_A280) & !is.na(A260_A230)], by = "sample_id")
+    shiny::validate(shiny::need(nrow(d) > 0, "No extract in view carries both purity readings."))
+    out <- d[A260_A280 < band[1L] | A260_A280 > band[2L] | A260_A230 < a230_min]
+    ggplot(d, aes(A260_A280, A260_A230)) +
+        annotate("rect", xmin = band[1L], xmax = band[2L], ymin = -Inf, ymax = Inf,
+                 fill = "#009E73", alpha = 0.07) +
+        geom_hline(yintercept = a230_min, linetype = 2, colour = "grey25", linewidth = 0.4) +
+        geom_point(aes(colour = arm, shape = sample_type, size = gDNA_concentration),
+                   alpha = 0.85) +
+        scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        scale_shape_manual(values = c(baseline_2024 = 1, survey_2025 = 16),
+                           labels = c("2024 baseline", "2025 survey"),
+                           name = "sample type", drop = FALSE) +
+        scale_size_area(max_size = 4, name = "gDNA (ng/\u00b5L)") +
+        labs(x = "A260/280", y = "A260/230",
+             title = "Laboratory QC of the DNA extracts",
+             subtitle = sprintf("%d extracts; %d outside the A260/280 band, %d under the A260/230 line",
+                                nrow(d), nrow(d[A260_A280 < band[1L] | A260_A280 > band[2L]]),
+                                nrow(d[A260_A230 < a230_min]))) +
+        qc_theme()
+}
+
+#' One row per library and flag, graded at the thresholds the tab carries.
+qc_flags <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
+    if (length(band) != 2L || any(is.na(band))) band <- QC_BAND_DEFAULT
+    if (length(a230_min) != 1L || is.na(a230_min)) a230_min <- QC_A230_DEFAULT
+    d <- unique(copy(x), by = c("amplicon", "sample_id"))
+    med <- d[, .(med = median(reads_filtered, na.rm = TRUE)), by = "amplicon"]
+    dep <- qc_depth_used(d)[, depth := fifelse(is.finite(depth), depth, NA_real_)]
+    d <- merge(merge(d, med, by = "amplicon"), dep, by = "amplicon")
+    # an amplicon in view can hold nothing but excluded libraries, which leaves it without a depth
+    d[, depth_lab := vapply(depth, function(v) if (is.na(v)) "the depth of the libraries kept" else
+                                sprintf("the shared depth of %s", fmt_int(v)), character(1))]
+    hit <- list(
+        d[failed == 1L,
+          .(amplicon, sample_id, severity = "error", flag = "excluded: below the shared depth",
+            # rarefied_at is NA precisely for these libraries: a library that cannot supply the
+            # shared depth is never rarefied, so the depth has to come from the libraries kept.
+            detail = sprintf(paste("%s filtered reads, under %s for %s; a library that cannot",
+                                   "supply that subsample gets no alpha or beta values"),
+                             fmt_int(reads_filtered), depth_lab, amplicon))],
+        d[failed == 0L & reads_filtered < QC_THIN * med,
+          .(amplicon, sample_id, severity = "warning", flag = "shallow library",
+            detail = sprintf(paste("%s filtered reads, under a quarter of the %s median of %s; it was",
+                                   "kept, so its diversity numbers come from the shared depth like",
+                                   "everyone else's - and when it is the thinnest in view, that depth is",
+                                   "drawn from it"),
+                             fmt_int(reads_filtered), amplicon, fmt_int(med)))],
+        d[!is.na(A260_A280) & (A260_A280 < band[1L] | A260_A280 > band[2L]),
+          .(amplicon, sample_id, severity = "warning", flag = "A260/280 outside the band",
+            detail = sprintf("A260/280 %.3f, outside the %.2f to %.2f band", A260_A280,
+                             band[1L], band[2L]))],
+        d[!is.na(A260_A230) & A260_A230 < a230_min,
+          .(amplicon, sample_id, severity = "warning", flag = "A260/230 below the minimum",
+            detail = sprintf("A260/230 %.3f, under %.2f: something other than DNA came along",
+                             A260_A230, a230_min))],
+        d[is.na(A260_A280) | is.na(A260_A230),
+          .(amplicon, sample_id, severity = "info", flag = "no purity reading",
+            detail = "no Nanodrop pair was recorded for this extract")]
+    )
+    hit <- hit[!vapply(hit, function(y) is.null(y) || !nrow(y), TRUE)]
+    fl <- if (length(hit)) {
+        f <- rbindlist(hit, fill = TRUE)
+        f[, .(flags = paste(flag, collapse = "; "),
+              severity = severity[which.max(QC_SEVERITY[severity])],
+              detail = paste(detail, collapse = "; ")),
+           by = c("amplicon", "sample_id")]
+    } else {
+        # nothing raised a flag at all, which happens on a narrow filter: the columns still have to
+        # be there so the merge below can fill every row with a pass
+        data.table(amplicon = character(), sample_id = character(), flags = character(),
+                   severity = character(), detail = character())
+    }
+    out <- merge(d[, .(amplicon, sample_id, sampling_date, arm = as.character(arm), raw_reads,
+                       reads_filtered, pct_filtered, rarefied_at, A260_A280, A260_A230)],
+                 fl, by = c("amplicon", "sample_id"), all.x = TRUE)
+    out[is.na(severity), `:=`(severity = "passed", flags = "-", detail = "-")]
+    out[, sev := QC_SEVERITY[severity]]
+    setorder(out, -sev, amplicon, sample_id)
+    out[, sev := NULL][]
+}
+
+#' The QC log of the sequencing pipeline: one row per step and amplicon.
+#'
+#' step_summaries is what the QIIME2 steps wrote, one very wide table in which every step fills a
+#' different handful of columns. This narrows it to what a reader compares - what went in, what
+#' came out, what share that is, how many ASVs survived, and what the step did - and leaves the
+#' settings in the published table for anyone who wants them.
+step_log <- function(amp = "both") {
+    where <- "step <> '11_ancombc'"
+    params <- list()
+    if (!identical(amp, "both")) {
+        where <- paste(where, "AND amplicon = ?")
+        params <- c(params, list(amp))
+    }
+    s <- sql(sprintf("SELECT * FROM step_summaries WHERE %s ORDER BY step, amplicon, direction",
+                     where), if (length(params)) params else NULL)
+    shiny::validate(shiny::need(nrow(s) > 0, "This run publishes no step log."))
+    num <- function(r, col) {
+        v <- r[[col]]
+        if (is.null(v) || length(v) != 1L || is.na(v) || (is.numeric(v) && !is.finite(v))) NA_real_
+        else as.numeric(v)
+    }
+    chr <- function(r, col) {
+        v <- r[[col]]
+        if (is.null(v) || length(v) != 1L) return("")
+        v <- as.character(v)
+        if (is.na(v) || !nzchar(v)) "" else v
+    }
+    rows <- lapply(seq_len(nrow(s)), function(i) {
+        r <- s[i]
+        st <- chr(r, "step")
+        unit <- ""; rin <- NA_real_; rout <- NA_real_; pct <- NA_real_
+        ain <- NA_real_; aout <- NA_real_; det <- ""
+        if (st == "03_import") {
+            unit <- "read pairs"
+            rout <- num(r, "total_read_pairs")
+            det <- sprintf("%s libraries, %s read pairs imported; %s to %s per library, mean %s",
+                           fmt_int(num(r, "n_samples")), fmt_int(rout),
+                           fmt_int(num(r, "min_read_pairs")), fmt_int(num(r, "max_read_pairs")),
+                           fmt_int(num(r, "mean_read_pairs")))
+        } else if (st == "04_trim_primers") {
+            unit <- "read pairs"
+            rin <- num(r, "total_before"); rout <- num(r, "total_after"); pct <- num(r, "pct_retained")
+            det <- sprintf("primers %s, error rate %s%%, overlap %s nt",
+                           chr(r, "mode"), chr(r, "error_rate"), chr(r, "overlap"))
+        } else if (st == "04b_itsxpress") {
+            unit <- "read pairs"
+            rin <- num(r, "read_pairs_in"); rout <- num(r, "read_pairs_out")
+            pct <- num(r, "pct_retained")
+            det <- sprintf("%s region against %s, %s threads; the thinnest library kept only %s%%",
+                           chr(r, "region"), chr(r, "taxa"), chr(r, "n_threads"),
+                           chr(r, "min_sample_pct"))
+        } else if (st == "05_trunc_len") {
+            tl <- num(r, "trunc_len"); nt <- chr(r, "note")
+            # The ITS rows publish a truncation length of 0 and a note explaining why: saying "the
+            # forward read is truncated at 0 nt" would be a sentence about a step that did not run.
+            det <- if (!is.na(tl) && tl > 0) {
+                sprintf(paste("the %s read is truncated at %s nt, where the median quality is still",
+                              "%s (%s reads summarised)"),
+                        chr(r, "direction"), fmt_int(tl), chr(r, "quality_at_trunc_len"),
+                        fmt_int(num(r, "n_subsampled")))
+            } else if (nzchar(nt)) {
+                sprintf("the %s read is not truncated: %s", chr(r, "direction"), nt)
+            } else {
+                sprintf("the %s read has no published truncation length", chr(r, "direction"))
+            }
+        } else if (st == "06_denoise") {
+            unit <- "reads"
+            rin <- num(r, "total_input"); rout <- num(r, "total_non_chimeric")
+            pct <- num(r, "pct_retained"); aout <- num(r, "n_features")
+            det <- sprintf("input %s; DADA2 denoising and consensus chimera removal left %s ASVs",
+                           chr(r, "input"), fmt_int(aout))
+        } else if (st == "07_taxonomy") {
+            unit <- "reads"
+            rin <- num(r, "total_reads"); rout <- rin
+            ain <- num(r, "n_features"); aout <- ain
+            sh <- c("to phylum" = "pct_reads_to_phylum", "to genus" = "pct_reads_to_genus",
+                    "unassigned" = "pct_reads_unassigned", "non-target" = "pct_reads_non_target",
+                    "mitochondria" = "pct_reads_mitochondria",
+                    "chloroplast" = "pct_reads_chloroplast")
+            keep <- sh[vapply(sh, function(k) !is.na(num(r, k)), TRUE)]
+            det <- sprintf(paste("reference %s at confidence %s: %s. Nothing is removed here, the",
+                                 "shares only say how much of the table could be named"),
+                           chr(r, "reference"), chr(r, "confidence"),
+                           paste(sprintf("%s %s%%", names(keep),
+                                         vapply(keep, function(k) format(num(r, k)), character(1))),
+                                 collapse = ", "))
+        } else if (st == "08_filter") {
+            unit <- "reads"
+            rin <- num(r, "reads_before"); rout <- num(r, "reads_after")
+            pct <- num(r, "pct_reads_kept")
+            ain <- num(r, "asvs_before"); aout <- num(r, "asvs_after")
+            by <- list(unassigned = c("asvs_unassigned", "reads_unassigned"),
+                       eukaryota = c("asvs_eukaryota", "reads_eukaryota"),
+                       mitochondria = c("asvs_mitochondria", "reads_mitochondria"),
+                       chloroplast = c("asvs_chloroplast", "reads_chloroplast"),
+                       "non-fungal" = c("asvs_non_fungal", "reads_non_fungal"))
+            have <- names(by)[vapply(by, function(k) !is.na(num(r, k[2])) && num(r, k[2]) > 0,
+                                     TRUE)]
+            det <- if (length(have)) {
+                paste0(paste(sprintf("%s: %s ASVs / %s reads", have,
+                                     vapply(have, function(k) fmt_int(num(r, by[[k]][1])),
+                                            character(1)),
+                                     vapply(have, function(k) fmt_int(num(r, by[[k]][2])),
+                                            character(1))),
+                             collapse = "; "),
+                       " - all of it out of the table before the shared depth was set")
+            } else {
+                "the filter published no per-category counts"
+            }
+        } else if (st == "09_phylogeny") {
+            ain <- num(r, "n_asvs_table"); aout <- num(r, "n_tips")
+            det <- sprintf(paste("%s ASVs -> %s tips; alignment %s nt, %s%% of the columns kept",
+                                 "after masking"),
+                           fmt_int(ain), fmt_int(aout), fmt_int(num(r, "alignment_length")),
+                           chr(r, "pct_columns_kept"))
+        } else if (st == "10_diversity") {
+            unit <- "reads"
+            dropped <- chr(r, "samples_dropped")
+            det <- sprintf(paste("rarefied to %s reads per library (advised %s, setting %s);",
+                                 "median library %s, thinnest library kept %s, %s libraries",
+                                 "rarefied%s"),
+                           fmt_int(num(r, "sampling_depth")), fmt_int(num(r, "advised_depth")),
+                           chr(r, "depth_setting"), fmt_int(num(r, "median_sample_reads")),
+                           fmt_int(num(r, "min_sample_reads")), chr(r, "n_samples_rarefied"),
+                           if (nzchar(dropped)) paste0("; dropped: ", gsub(";", ", ", dropped))
+                           else "")
+        }
+        data.table(step = st, amplicon = chr(r, "amplicon"), reads_are = unit, reads_in = rin,
+                   reads_out = rout, pct_reads_kept = pct, asvs_in = ain, asvs_out = aout,
+                   detail = det)
+    })
+    out <- rbindlist(rows, fill = TRUE)
+    lab <- function(s) {
+        l <- QC_STEP_LABELS[[s]]
+        if (is.null(l)) gsub("_", " ", s) else l
+    }
+    out[, step := vapply(step, lab, character(1))]
+    lv <- unname(QC_STEP_LABELS[QC_STEPS])
+    out[, step := factor(step, levels = c(lv, sort(setdiff(unique(step), lv))))]
+    out[]
+}
+
+#' The handful of numbers a reader wants before reading any of the figures.
+qc_metrics <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
+    f <- qc_flags(x, band, a230_min)
+    rd <- qc_depth_used(x)
+    dr <- x[failed == 1L]
+    sev <- f[severity != "passed"]
+    list(
+        list(label = "Libraries in view", value = fmt_int(nrow(x)),
+             sub = sprintf("%s field samples over %s plot x date units",
+                           fmt_int(uniqueN(x$sample_id)), fmt_int(uniqueN(x$plot_date_unit)))),
+        list(label = "Reads imported", value = sprintf("%.1f M", sum(x$raw_reads, na.rm = TRUE) / 1e6),
+             sub = sprintf("%s left after the filters",
+                           fmt_int(sum(x$reads_filtered, na.rm = TRUE)))),
+        list(label = "Median library depth", value = fmt_int(median(x$reads_filtered, na.rm = TRUE)),
+             sub = paste("rarefied to:",
+                         paste(sprintf("%s %s", rd$amplicon, fmt_int(rd$depth)), collapse = " / "))),
+        list(label = "Excluded, too few reads", value = fmt_int(nrow(dr)),
+             sub = if (nrow(dr)) paste("which:",
+                                       paste(sprintf("%s %s", dr$amplicon, dr$sample_id),
+                                             collapse = ", "))
+                   else "none fell below the shared depth"),
+        list(label = "QC flags raised", value = fmt_int(nrow(sev)),
+             sub = sprintf("%s of %s libraries; %d error, %d warning, %d info",
+                           fmt_int(nrow(sev)), fmt_int(nrow(f)),
+                           nrow(sev[severity == "error"]), nrow(sev[severity == "warning"]),
+                           nrow(sev[severity == "info"])))
+    )
+}
+
+# ---- Alpha diversity -------------------------------------------------------------------
+# The dashboard's copy of pipeline/10_alpha.R: within-library diversity per group, the step 10
+# Kruskal-Wallis tests behind the group differences, and the rarefaction curves that say whether
+# the shared depth was enough to compare richness at all. pipeline/ keeps its static set for the
+# manuscript; these read the same published tables (samples, alpha_tests, scope_metrics,
+# rarefaction) and let the reader pick the amplicon, the metrics, the grouping and the dates
+# instead of opening one PNG per combination.
+#
+# The colour rule carries over: the farming arms are the blue and green of every other figure, the
+# sampling dates are the grey-amber-magenta of pipeline/plots_theme.R, and the red-yellow-green of
+# the p-value heatmap belongs to that heatmap alone - green there is a high p, not regenerative.
+
+# The grouping variables the published tests cover, plus block, which the alpha figures draw but
+# step 10 never tested (so its panel simply carries no p-values).
+ALPHA_VARS <- c("farming practice" = "farming_practices", "sampling date" = "sampling_date",
+                "covered crop" = "covered_crop", "block" = "block")
+ALPHA_RARE_VARS <- c("sampling date" = "sampling_date", "farming arm" = "farming_practices")
+# The pipeline's own date palette; a date outside it gets a colour from a ramp rather than grey, so
+# a new sampling season cannot silently turn into a "missing" group.
+ALPHA_DATE_COLOURS <- c(`2024-08-05` = "#8a8f94", `2025-04-09` = "#e69f00",
+                        `2025-08-20` = "#cc79a7")
+
+#' Which of the four published metrics a selection asks for. The dashboard asks in labels (the
+#' checkbox group shows "Shannon"), a caller may also pass the column names, so both work.
+alpha_cols <- function(metrics) {
+    m <- as.character(metrics)
+    hit <- names(ALPHA_METRICS) %in% m
+    if (!any(hit)) hit <- unname(ALPHA_METRICS) %in% m
+    unname(ALPHA_METRICS)[hit]
+}
+
+#' The label a metric or a grouping variable is shown under.
+alpha_metric_lab <- function(x) names(ALPHA_METRICS)[match(as.character(x), unname(ALPHA_METRICS))]
+alpha_var_lab <- function(x) {
+    l <- names(ALPHA_VARS)[match(as.character(x), unname(ALPHA_VARS))]
+    ifelse(is.na(l), gsub("_", " ", as.character(x)), l)
+}
+
+#' p formatted for a reader: three decimals, or below the smallest one that can be printed.
+alpha_p_lab <- function(p) ifelse(is.na(p), "-", ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))
+
+#' The colours for a set of sampling-date groups.
+alpha_date_values <- function(lv) {
+    out <- ALPHA_DATE_COLOURS[intersect(lv, names(ALPHA_DATE_COLOURS))]
+    miss <- setdiff(lv, names(ALPHA_DATE_COLOURS))
+    if (length(miss))
+        out <- c(out, stats::setNames(grDevices::rainbow(length(miss), s = 0.55, v = 0.85), miss))
+    out
+}
+
+#' The fill (or colour) scale a grouping variable deserves: the arm keeps the dashboard's blue and
+#' green, the dates keep the pipeline's palette, anything else gets a hue scale of its own.
+alpha_scale <- function(var, aesthetic = "fill", lv = character(), ...) {
+    ae <- if (identical(aesthetic, "colour")) "colour" else "fill"
+    if (identical(var, "farming_practices")) {
+        sc <- if (ae == "colour") scale_colour_manual else scale_fill_manual
+        sc(values = FARM_COLOURS, na.value = "#b0b7bd", drop = FALSE, ...)
+    } else if (identical(var, "sampling_date")) {
+        sc <- if (ae == "colour") scale_colour_manual else scale_fill_manual
+        sc(values = alpha_date_values(lv), na.value = "grey70", drop = FALSE, ...)
+    } else if (ae == "colour") {
+        scale_colour_hue(...)
+    } else {
+        scale_fill_hue(...)
+    }
+}
+
+#' The libraries of one amplicon in long form: one row per library and metric, with the columns the
+#' grouping variables and the date filter work on. Metrics a library does not publish drop their
+#' row, which is how the two libraries step 10 excluded and the ITS Faith's PD (never computed)
+#' leave the figures without anybody having to name them.
+alpha_rows <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = "") {
+    cols <- alpha_cols(metrics)
+    shiny::validate(shiny::need(length(cols) > 0, "Pick at least one diversity metric."))
+    where <- "amplicon = ?"
+    params <- list(amp)
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) {
+        where <- paste(where, sprintf("AND sampling_date IN (%s)",
+                                      paste(rep("?", length(dates)), collapse = ", ")))
+        params <- c(params, as.list(dates))
+    }
+    x <- sql(sprintf(paste0("SELECT sample_id, sampling_date, year, farming_practices, covered_crop,",
+                            " block, %s FROM samples WHERE %s ORDER BY sampling_date, sample_id"),
+                     paste(cols, collapse = ", "), where), params)
+    shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
+    x[, arm := farm_arm(farming_practices)]
+    # the metrics are a mix of integer and double: coerce so melt cannot silently make them all one
+    x[, (cols) := lapply(.SD, as.numeric), .SDcols = cols]
+    long <- data.table::melt(
+        x, id.vars = c("sample_id", "sampling_date", "year", "arm", "farming_practices",
+                       "covered_crop", "block"),
+        measure.vars = cols, variable.name = "metric", value.name = "value")
+    long <- long[!is.na(value)]
+    lv <- alpha_metric_lab(cols)
+    long[, metric := factor(lv[match(as.character(metric), cols)], levels = lv)]
+    shiny::validate(shiny::need(
+        nrow(long) > 0,
+        paste0("Nothing to draw - ", amp, " has no value for the metrics selected.",
+               if (identical(amp, "ITS")) " ITS carries no Faith's PD,",
+               " and a library excluded for too few reads carries no alpha metrics at all.",
+               " Pick at least one metric these libraries have.")))
+    long[]
+}
+
+#' The shared sequencing depth of an amplicon (samples.rarefied_at), used to mark where the
+#' rarefaction curves were actually read.
+alpha_depth_used <- function(amp) {
+    d <- sql("SELECT max(rarefied_at) AS depth FROM samples WHERE amplicon = ?", list(amp))$depth
+    if (length(d) != 1L || is.na(d)) NULL else d
+}
+
+#' Alpha diversity per group, one free-scaled panel per metric: the figure family that carries
+#' alpha_farming_practices_16S.png and its eleven siblings.
+alpha_box_plot <- function(x, amp = "16S", var = "farming_practices", points = TRUE) {
+    g <- if (identical(var, "farming_practices")) "arm" else var
+    shiny::validate(shiny::need(g %in% names(x), "That grouping is not published for these libraries."))
+    d <- copy(x)[, grp := as.character(get(g))]
+    d[is.na(grp) | !nzchar(grp), grp := "none (2024 baseline)"]
+    lv <- if (identical(var, "farming_practices")) FARM_LEVELS else sort(unique(d$grp))
+    # wherever a group came from, the 2024 baseline is the odd one out: keep it at the end
+    if ("none (2024 baseline)" %in% lv)
+        lv <- c(setdiff(lv, "none (2024 baseline)"), "none (2024 baseline)")
+    d <- d[!is.na(value)]
+    d[, grp := factor(grp, levels = intersect(lv, unique(grp)))]
+    shiny::validate(shiny::need(nrow(d) > 0, "No library in view has a value for this grouping."))
+    p <- ggplot(d, aes(grp, value, fill = grp)) +
+        geom_boxplot(outlier.shape = NA, alpha = 0.75)
+    if (points) p <- p + geom_jitter(width = 0.15, size = 1.5, alpha = 0.8)
+    p + facet_wrap(~ metric, scales = "free_y", ncol = 2) +
+        alpha_scale(var, "fill", lv = levels(d$grp), guide = "none") +
+        labs(x = NULL, y = "value per library",
+             title = sprintf("Alpha diversity by %s - %s", alpha_var_lab(var), amp),
+             subtitle = sprintf("%s libraries; the tests behind the panels are under the figure",
+                                uniqueN(d$sample_id))) +
+        qc_theme()
+}
+
+#' The published tests of one grouping: the Kruskal-Wallis result per metric, as one short line. The
+#' words that say what a p-value may carry live under the figure (inst/server.R), where they can wrap.
+alpha_p_note <- function(amp, var, metrics = NULL) {
+    t <- sql(paste0("SELECT variable, metric, kruskal_H, p_value, n_samples, n_groups",
+                    " FROM alpha_tests WHERE amplicon = ?"), list(amp))
+    if (!nrow(t)) return(sprintf("No alpha tests are published for %s.", amp))
+    t <- t[variable == var]
+    if (!nrow(t)) return(sprintf("No test is published for %s - the panels show the spread only.",
+                                 alpha_var_lab(var)))
+    t[, lab := alpha_metric_lab(metric)]
+    if (length(metrics)) t <- t[lab %in% metrics]
+    if (!nrow(t)) return("No test is published for the metrics selected.")
+    paste0("Kruskal-Wallis - ",
+           paste(sprintf("%s: H %.2f, p %s", t$lab, t$kruskal_H, alpha_p_lab(t$p_value)),
+                 collapse = "  |  "),
+           sprintf(" (n = %d libraries, %d groups)", t$n_samples[1], t$n_groups[1]))
+}
+
+#' The published alpha tests as a table: what the boxes and error bars are backed by, with the
+#' caveat the pipeline carries on every row.
+alpha_tests_table <- function(amp = "16S") {
+    t <- sql(paste0("SELECT variable, metric, n_samples, n_groups, kruskal_H, p_value, test, unit,",
+                    " caveat FROM alpha_tests WHERE amplicon = ? ORDER BY variable, metric"), list(amp))
+    shiny::validate(shiny::need(nrow(t) > 0,
+                                sprintf("This run publishes no alpha tests for %s.", amp)))
+    t[, variable := alpha_var_lab(variable)]
+    t[, metric := alpha_metric_lab(metric)]
+    t[, test := gsub("_", " ", test)]
+    t[]
+}
+
+#' Every published p-value of one amplicon over metric x grouping variable.
+alpha_heat_plot <- function(amp = "16S") {
+    h <- sql(paste0("SELECT variable, metric, p_value FROM alpha_tests WHERE amplicon = ?"),
+             list(amp))
+    shiny::validate(shiny::need(nrow(h) > 0,
+                                sprintf("This run publishes no alpha tests for %s.", amp)))
+    # rev() so the first variable and the first metric land at the top of the tile plot
+    lv_var <- alpha_var_lab(unname(ALPHA_VARS))
+    lv_var <- rev(lv_var[unname(ALPHA_VARS) %in% unique(h$variable)])
+    h[, variable := factor(alpha_var_lab(variable), levels = lv_var)]
+    lv_met <- rev(names(ALPHA_METRICS)[unname(ALPHA_METRICS) %in% unique(h$metric)])
+    h[, metric := factor(alpha_metric_lab(metric), levels = lv_met)]
+    h[, lab := alpha_p_lab(p_value)]
+    ggplot(h, aes(variable, metric, fill = p_value)) +
+        geom_tile(colour = "white") + geom_text(aes(label = lab), size = 3.2) +
+        scale_fill_distiller(palette = "RdYlGn", limits = c(0, 1), name = "p") +
+        labs(x = "grouped by", y = NULL,
+             title = sprintf("Alpha test p-values - %s", amp),
+             subtitle = "Each square asks: do these groups differ on this metric? (Kruskal-Wallis, uncorrected)") +
+        qc_theme() + theme(legend.position = "right")
+}
+
+#' Mean with a 95% interval per date x farming cell, from the published scope_metrics: error bars
+#' instead of boxes, for the cells the farming contrast is actually argued from.
+alpha_ci_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = "") {
+    cols <- alpha_cols(metrics)
+    shiny::validate(shiny::need(length(cols) > 0, "Pick at least one diversity metric."))
+    d <- sql(sprintf(paste0("SELECT scope_id, metric, n, mean, ci_low, ci_high FROM scope_metrics",
+                            " WHERE amplicon = ? AND scope = 'date_farming' AND metric IN (%s)"),
+                     paste(rep("?", length(cols)), collapse = ", ")),
+               c(list(amp), as.list(cols)))
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) d <- d[substr(scope_id, 1L, 10L) %in% dates]
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                "No date x farming cells are published for this selection."))
+    d[, arm := farm_arm(sub(".* \\| ", "", scope_id))]
+    d[, date := substr(scope_id, 1L, 10L)]
+    lv_met <- alpha_metric_lab(cols)
+    d[, metric := factor(alpha_metric_lab(metric),
+                         levels = lv_met[lv_met %in% alpha_metric_lab(d$metric)])]
+    setorder(d, date, arm)
+    d[, cell := factor(scope_id, levels = unique(scope_id))]
+    ggplot(d, aes(cell, mean, colour = arm, group = arm)) +
+        geom_pointrange(aes(ymin = ci_low, ymax = ci_high),
+                        position = position_dodge(width = 0.2), linewidth = 0.9) +
+        geom_text(aes(y = ci_high, label = sprintf(" n%d", n)), hjust = 0, vjust = 1.1,
+                  size = 2.5, position = position_dodge(width = 0.2)) +
+        facet_wrap(~ metric, scales = "free_y", ncol = 2) +
+        alpha_scale("farming_practices", "colour", guide = "none") +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+        labs(x = "date | farming arm", y = "mean with a 95% interval",
+             title = sprintf("Alpha diversity per date and farming arm - %s", amp),
+             subtitle = sprintf("One point per date and arm, %s; n is how many libraries a mean rests on",
+                                "which is the comparison the farming question is made on")) +
+        qc_theme()
+}
+
+#' Rarefaction curves: mean over the iterations step 10 drew, per depth and group, with one standard
+#' deviation of those iterations as the band.
+alpha_rare_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), var = "sampling_date",
+                           band = TRUE, dates = "") {
+    cols <- alpha_cols(metrics)
+    shiny::validate(shiny::need(length(cols) > 0, "Pick at least one diversity metric."))
+    where <- "amplicon = ? AND metric IN (%s)"
+    params <- c(list(amp), as.list(cols))
+    where <- sprintf(where, paste(rep("?", length(cols)), collapse = ", "))
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) {
+        where <- paste(where, sprintf("AND sampling_date IN (%s)",
+                                      paste(rep("?", length(dates)), collapse = ", ")))
+        params <- c(params, as.list(dates))
+    }
+    r <- sql(sprintf(paste0("SELECT metric, depth, value, ", var, " AS grp, iter FROM rarefaction",
+                            " WHERE %s"), where), params)
+    shiny::validate(shiny::need(nrow(r) > 0, "No rarefaction draws are published for this selection."))
+    if (identical(var, "farming_practices")) {
+        r <- r[nzchar(grp)]
+        r[, grp := as.character(farm_arm(grp))]
+        r[, grp := factor(grp, levels = intersect(FARM_LEVELS, unique(grp)))]
+    } else {
+        r[, grp := factor(grp)]
+    }
+    agg <- r[, .(mean = mean(value), sd = sd(value)), by = c("metric", "depth", "grp")]
+    agg[is.na(sd), sd := 0]
+    # one standard deviation here is over the libraries and the iterations of a group at that depth,
+    # which is what the pipeline's own bands are; the iteration count is only quoted in the subtitle
+    it <- uniqueN(r$iter)
+    agg[, metric := factor(alpha_metric_lab(metric), levels = unique(alpha_metric_lab(metric)))]
+    p <- ggplot(agg, aes(depth, mean, colour = grp, group = interaction(grp, metric)))
+    if (band) p <- p + geom_ribbon(aes(ymin = mean - sd, ymax = mean + sd, fill = grp),
+                                   alpha = 0.15, colour = NA)
+    dp <- alpha_depth_used(amp)
+    p <- p + geom_line(linewidth = 0.9) +
+        facet_wrap(~ metric, scales = "free_y", ncol = 2) +
+        alpha_scale(var, "colour", lv = levels(agg$grp)) +
+        (if (band) alpha_scale(var, "fill", lv = levels(agg$grp), guide = "none") else NULL) +
+        labs(x = "reads subsampled per library", y = NULL,
+             colour = if (identical(var, "farming_practices")) NULL else alpha_var_lab(var),
+             fill = NULL,
+             title = sprintf("Rarefaction curves by %s - %s", alpha_var_lab(var), amp),
+             subtitle = sprintf(
+                 "How complete the picture is at a given depth: the average of %d repeated subsamples%s",
+                 it, if (band) "; the band is one SD between them" else "")) +
+        qc_theme()
+    if (!is.null(dp)) {
+        p <- p + geom_vline(xintercept = dp, linetype = 2, colour = "grey25", linewidth = 0.4) +
+            labs(caption = sprintf("dashed line: the shared depth every metric is computed at, %s reads",
+                                   fmt_int(dp)))
+    }
+    p + theme(legend.position = if (identical(var, "farming_practices")) "none" else "right")
+}
+
+#' Richness against Shannon, per library, faceted by covered crop: more features does not mean more
+#' evenness, and the facets give the same libraries a second angle.
+alpha_scatter_plot <- function(amp = "16S", dates = "") {
+    where <- "amplicon = ? AND shannon IS NOT NULL AND observed_features IS NOT NULL"
+    params <- list(amp)
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) {
+        where <- paste(where, sprintf("AND sampling_date IN (%s)",
+                                      paste(rep("?", length(dates)), collapse = ", ")))
+        params <- c(params, as.list(dates))
+    }
+    d <- sql(sprintf(paste0("SELECT sample_id, sampling_date, farming_practices, covered_crop,",
+                            " observed_features, shannon FROM samples WHERE %s"), where), params)
+    shiny::validate(shiny::need(nrow(d) > 0, "No library in view carries both metrics."))
+    d[, arm := farm_arm(farming_practices)]
+    d[, crop := fifelse(is.na(covered_crop) | !nzchar(covered_crop), "no crop (2024 baseline)",
+                        covered_crop)]
+    ggplot(d, aes(observed_features, shannon, colour = arm)) +
+        geom_point(size = 2.4, alpha = 0.85) +
+        geom_smooth(method = "lm", formula = "y ~ x", se = FALSE, linetype = 2,
+                    colour = "grey40", linewidth = 0.6) +
+        facet_wrap(~ crop, ncol = 3, scales = "free") +
+        scale_colour_manual(values = FARM_COLOURS, name = "farming practice", drop = FALSE) +
+        labs(x = "observed features (ASVs)", y = "Shannon",
+             title = sprintf("Richness against Shannon - %s", amp),
+             subtitle = sprintf("%s libraries; inside one crop the two lie close to a line",
+                                nrow(d))) +
+        qc_theme()
+}
+
+#' The one figure that puts both amplicons in one picture - deliberately not filtered by amplicon,
+#' because its whole point is the comparison. A panel per amplicon, the farming arms side by side
+#' within it, so arms are compared inside an amplicon and never across the dividing line.
+alpha_cross_plot <- function(dates = "") {
+    where <- "shannon IS NOT NULL"
+    params <- list()
+    dates <- setdiff(as.character(dates), "")
+    if (length(dates)) {
+        where <- paste(where, sprintf("AND sampling_date IN (%s)",
+                                      paste(rep("?", length(dates)), collapse = ", ")))
+        params <- c(params, as.list(dates))
+    }
+    d <- sql(sprintf(paste0("SELECT amplicon, farming_practices, shannon FROM samples WHERE %s"),
+                     where), if (length(params)) params else NULL)
+    shiny::validate(shiny::need(nrow(d) > 0, "No libraries carry a Shannon value in this selection."))
+    d[, arm := farm_arm(farming_practices)]
+    ggplot(d, aes(arm, shannon, fill = arm)) +
+        geom_boxplot(outlier.shape = NA, alpha = 0.7) +
+        geom_jitter(aes(colour = arm), width = 0.13, size = 1, alpha = 0.55) +
+        facet_wrap(~ amplicon, ncol = 2) +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd",
+                          guide = "none") +
+        scale_colour_manual(values = FARM_COLOURS, guide = "none", drop = FALSE) +
+        labs(x = NULL, y = "Shannon (rarefied)",
+             title = "Bacterial and fungal diversity side by side",
+             subtitle = sprintf("%d libraries; a panel per amplicon, the arms side by side; the amplicon choice above does not apply", nrow(d))) +
+        qc_theme()
+}

@@ -1,0 +1,27 @@
+Package: kcbbedashboard
+Title: KCBBE Dubbele Dijk Dashboard
+Version: 0.0.0.9000
+Authors@R:
+    person("Floris", role = c("aut", "cre"))
+Description: Dashboard to visualize the dubbele dijk data.
+License: GPL-3
+Config/roxygen2/version: 8.1.1
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Imports: 
+    ape,
+    bslib,
+    data.table,
+    DBI,
+    dbplyr,
+    DT,
+    ggplot2,
+    grDevices,
+    here,
+    phyloseq,
+    plotly,
+    RColorBrewer,
+    RSQLite,
+    shiny,
+    stats,
+    tidyverse
