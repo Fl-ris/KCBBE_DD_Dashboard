@@ -63,6 +63,9 @@ pipe_root <- local({
 
 #' One query against the published tables.
 sql <- function(stmt, params = NULL) {
+    # an empty bind list is not the same as no bind list to RSQLite, and the date filters below
+    # hand over an empty one whenever nothing was picked
+    if (!length(params)) params <- NULL
     con <- dbConnect(RSQLite::SQLite(),
                      file.path(pipe_root(), "pipeline", "out", "dashboard.sqlite"))
     on.exit(dbDisconnect(con))
@@ -1159,4 +1162,755 @@ alpha_cross_plot <- function(dates = "") {
              title = "Bacterial and fungal diversity side by side",
              subtitle = sprintf("%d libraries; a panel per amplicon, the arms side by side; the amplicon choice above does not apply", nrow(d))) +
         qc_theme()
+}
+
+# ---- Taxonomy -------------------------------------------------------------------------------
+# The dashboard's copy of pipeline/30_taxonomy.R: what is in the libraries, at the rank a reader
+# picks, how evenly it is spread over them, and how deep the names actually reach. pipeline/ keeps
+# its static PNG set for the manuscript and its figure audit; these rebuild the same figures from
+# the published tables (taxa, taxa_abundance, samples) so the reader can put one amplicon, one rank,
+# one arm or one sampling date in the picture instead of opening one PNG per combination.
+#
+# The colour rule carries over from pipeline/plots_theme.R: the farming arms are the blue and green
+# every other figure here uses, and the taxon palette and the YlGnBu read-share ramp belong to their
+# own legends and say nothing about farming. What must not change from bar to bar is what a colour
+# means, which is why the taxa a figure names are picked over the whole figure and not per bar.
+
+# Ranks the composition figures draw, finest first. Species is deliberately absent: SILVA names no
+# 16S taxon below genus, so the published 16S species rows only mirror genus, and the species figure
+# below is ITS-only for the same reason.
+TX_RANKS <- c("genus", "family", "order", "class", "phylum")
+# Rank order for the figures that show the whole ladder rather than one rank of it.
+TX_RANK_LEVELS <- c("kingdom", "phylum", "class", "order", "family", "genus", "species")
+# The group scopes taxa_abundance publishes pooled reads for; the name is what the reader sees.
+TX_SCOPES <- c("farming arm" = "farming", "date x farming arm" = "date_farming",
+               "covered crop" = "crop")
+TX_TOPN <- 12L          # taxa kept by name before the rest is lumped as 'other'
+TX_HEAT_K <- 30L        # genera drawn as heatmap rows
+TX_LABEL_N <- 12L       # genera labelled in the prevalence figure
+TX_SPECIES_N <- 20L     # species bars in the ITS figure
+TX_OTHER <- "grey78"    # the lumped band, see taxon_fill()
+
+#' Capitalise the first character of a rank name, for a title built from a column value.
+cap_first <- function(x) sub("^.", toupper(substring(x, 1, 1)), x)
+
+#' Plural of a rank name, for the same reason: the figures say "12 genera", not "12 genuss".
+rank_plural <- function(x) {
+    switch(as.character(x), genus = "genera", family = "families", species = "species",
+           paste0(x, "s"))
+}
+
+#' A discrete fill scale that cannot run out of colours (pipeline::scale_fill_taxon).
+#'
+#' Brewer palettes stop at 8 to 12 classes and a stacked community plot easily has more genera than
+#' that, so the ramp is interpolated to the number of keys. The last level is the lumped 'other'
+#' band and gets flat grey: the darkest colour of the ramp should not go to the band that says least.
+#' `other = NULL` drops that rule for scales with no lumped band (the family colours of the species
+#' figure), where every level is a taxon like any other.
+taxon_fill <- function(palette = "Spectral", keys = 2, other = TX_OTHER, ...) {
+    ggplot2::discrete_scale(
+        aesthetics = "fill",
+        palette = function(n) {
+            mc <- RColorBrewer::brewer.pal.info[palette, "maxcolors"]
+            named <- if (is.null(other)) n else max(n - 1L, 1L)
+            ramp <- rev(grDevices::colorRampPalette(
+                RColorBrewer::brewer.pal(max(min(named, mc), 3L), palette))(named))
+            if (is.null(other)) ramp else c(ramp, other)
+        },
+        guide = ggplot2::guide_legend(nrow = keys), ...)
+}
+
+#' Add a sampling-date filter to a WHERE clause; "" is what the inputs send for "no date filter".
+sql_dates <- function(where, params = list(), dates = "", col = "sampling_date") {
+    dates <- setdiff(as.character(dates), "")
+    if (!length(dates)) return(list(where = where, params = params))
+    list(where = paste(where, sprintf("AND %s IN (%s)", col,
+                                      paste(rep("?", length(dates)), collapse = ", "))),
+         params = c(params, as.list(dates)))
+}
+
+#' The n most abundant taxa keep their name, the rest is summed into one 'other' row per bar.
+#'
+#' A port of 30_taxonomy.R::top_other(). `by` is what one bar of the figure is, `pick_by` chooses
+#' which taxa keep their name: picking per bar would find the twelve most abundant genus twelve
+#' times in a per-library table and give a reader twelve colours for one taxon, so composition
+#' figures pick over the whole figure (pick_by = character(0)) and collapse the lumped rows per bar.
+#' Level order is abundance order with 'other' last, because the palette is keyed on it, the stack
+#' reads bottom-up by abundance, and 'other' then sits on top of every bar instead of cutting
+#' through it. The pipeline version carries any extra columns along with first()/min()/max(); this
+#' one is called with only the columns the figures need.
+tx_top_other <- function(d, n = TX_TOPN, by = "sample_id", pick_by = by) {
+    d <- copy(d); by <- by %||% character(0); pick_by <- pick_by %||% character(0)
+    if (!length(pick_by)) { pick_by <- ".whole_figure"; d[, (pick_by) := 1L] }
+    rowkey <- function(x) do.call(paste, c(unname(as.list(x)), sep = "||"))   # always >= 2 columns
+    sel <- if ("reads" %in% names(d)) "reads" else "pct"
+    top <- d[, .(v = sum(.SD[[1L]], na.rm = TRUE)), by = c(pick_by, "taxon"), .SDcols = sel][
+              order(-v), .(taxon = head(taxon, n)), by = pick_by]
+    keep <- rowkey(top[, c(pick_by, "taxon"), with = FALSE])
+    d[, taxon := fifelse(rowkey(cbind(d[, pick_by, with = FALSE], taxon = d$taxon)) %in% keep,
+                         taxon, "other")]
+    num <- intersect(c("reads", "pct"), names(d))
+    out <- d[, lapply(.SD, sum), by = c(by, "taxon"), .SDcols = num]
+    if (".whole_figure" %in% names(out)) out[, (".whole_figure") := NULL]
+    lv <- out[taxon != "other", .(r = sum(.SD[[1L]], na.rm = TRUE)), by = "taxon",
+              .SDcols = if ("reads" %in% names(out)) "reads" else "pct"][order(-r)]$taxon
+    out[, taxon := factor(taxon, levels = c(lv, "other"))]
+    out[]
+}
+
+#' The share of the reads in scope that the taxa a figure names actually carry. Naming twelve
+#' genera and leaving 60% of the reads in 'other' is a different claim from naming twelve that are
+#' nearly everything, so the figure has to say which it is.
+tx_top_share <- function(d) {
+    x <- d[!is.na(reads)]
+    if (!nrow(x) || !sum(x$reads)) return(NA_real_)
+    100 * sum(x[taxon != "other"]$reads) / sum(x$reads)
+}
+
+tx_top_cover <- function(d) {
+    x <- d[!is.na(reads)]
+    if (!nrow(x) || !sum(x$reads)) return("")
+    named <- x[taxon != "other"]
+    share <- 100 * sum(named$reads) / sum(x$reads)
+    if (!x[, any(taxon == "other")])
+        return(sprintf("All %d groups here are named, so the stacks carry 100%% of the reads and there is no 'other' band.",
+                       uniqueN(named$taxon)))
+    sprintf("The %d groups named here carry %.1f%% of the reads in this picture; the rest sits in one 'other' band per bar, so a wide 'other' is the long tail of the community and not a missing measurement.",
+            uniqueN(named$taxon), share)
+}
+
+#' The libraries a taxonomy figure draws, with the arm as a factor and the bars' own order.
+#'
+#' The order is the field's: sampling date, then arm, then library id. The figures draw it reversed
+#' so the first libraries land on the left, which is what the pipeline's PNGs do and what makes the
+#' two sets comparable tile for tile.
+tx_samples <- function(amp = "16S", arm = "", dates = "") {
+    where <- "amplicon = ?"; params <- list(amp)
+    if (length(arm) == 1L && nzchar(arm)) {
+        where <- paste(where, "AND farming_practices = ?")
+        params <- c(params, if (identical(arm, "2024 baseline")) "" else arm)
+    }
+    w <- sql_dates(where, params, dates)
+    x <- sql(sprintf(paste0("SELECT sample_id, sampling_date, year, farming_practices,",
+                            " covered_crop, block, n_genera_observed, top_genus, top_genus_pct",
+                            " FROM samples WHERE %s ORDER BY sampling_date, farming_practices,",
+                            " sample_id"), w$where), w$params)
+    shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
+    x[, arm := factor(as.character(farm_arm(farming_practices)), levels = FARM_LEVELS)]
+    x[is.na(covered_crop) | !nzchar(covered_crop), covered_crop := "no crop (2024 baseline)"]
+    x[]
+}
+
+#' The rows behind a composition figure: the published abundance table lumped to the top taxa, with
+#' the library metadata (scope "sample") or the group label (a pooled scope) joined on, plus the
+#' coverage sentence for the line under the figure.
+tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "",
+                          scope = "sample") {
+    shiny::validate(shiny::need(rank %in% TX_RANKS,
+                                sprintf("%s is not published as a composition rank.", rank)))
+    a <- sql(paste0("SELECT scope_id, taxon, reads, pct FROM taxa_abundance",
+                    " WHERE amplicon = ? AND rank = ? AND scope = ?"), list(amp, rank, scope))
+    shiny::validate(shiny::need(nrow(a) > 0,
+                                sprintf("%s publishes no %s abundance table.", amp, rank)))
+    if (identical(scope, "sample")) {
+        sm <- tx_samples(amp, arm, dates)
+        a[, sample_id := scope_id]
+        a <- a[sample_id %in% sm$sample_id]
+        shiny::validate(shiny::need(nrow(a) > 0, "No library in view has a published composition."))
+        a <- tx_top_other(a, n = top, by = "sample_id", pick_by = character(0))
+        cov <- tx_top_cover(a)
+        a <- merge(a, sm[, .(sample_id, arm, sampling_date, covered_crop, block)],
+                   by = "sample_id", all = FALSE)
+        a <- a[data.table(sample_id = rev(sm$sample_id), k = seq_len(nrow(sm))), on = "sample_id"][
+              order(k)][, k := NULL]
+    } else {
+        a <- tx_top_other(a, n = top, by = "scope_id", pick_by = character(0))
+        cov <- tx_top_cover(a)
+        a <- a[order(scope_id, -reads)]
+        a[, scope_id := factor(scope_id, levels = unique(scope_id))]
+    }
+    list(d = a, cover = cov)
+}
+
+tx_named <- function(d) uniqueN(d[taxon != "other"]$taxon)
+
+#' Composition per library as stacked bars, one strip per farming arm: the figure that carries
+#' stack_genus_per_sample_16S.png and its four siblings (rank and top-N are inputs here).
+tx_stack_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "") {
+    g <- tx_stack_data(amp, rank, top, arm, dates)
+    d <- g$d
+    ggplot(d, aes(sample_id, pct, fill = taxon)) +
+        geom_col(width = 0.9, colour = NA) +
+        facet_wrap(~ arm, ncol = 1, scales = "free_x") +
+        labs(x = NULL, y = "% of the library's reads", fill = rank,
+             title = sprintf("%s composition per library - %s", cap_first(rank), amp),
+             subtitle = sprintf("%d libraries; the %d most abundant %ss keep a colour of their own, the rest sits in one 'other' band",
+                                uniqueN(d$sample_id), tx_named(d), rank_plural(rank))) +
+        taxon_fill("Spectral", keys = 2) +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 5),
+              legend.box.just = "left", panel.grid.major.x = element_blank())
+}
+
+#' The line under the per-library figure: how much of the selection the named taxa carry, and the
+#' one thing a reader has to know about a filtered composition figure - the taxa that keep their
+#' name are picked over what is in view, so changing the filter can recolour a band.
+tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "") {
+    g <- tx_stack_data(amp, rank, top, arm, dates)
+    d <- g$d
+    paste(sprintf("Stacks of %d libraries at %s level: %s. ", uniqueN(d$sample_id), rank, g$cover),
+          "The taxa that keep their name are the most abundant of the libraries in view, so a wider",
+          "top-N list, another arm or one date removed can move a band from 'other' into a named",
+          "colour; within one view a colour is always the same taxon. A label ending in '(indet.)'",
+          "is a genus the reference could not resolve, standing in for the family above it. Bars keep",
+          "the field's own order (date, then arm), and each strip draws only its own libraries, so a",
+          "strip with four baseline libraries has wider bars than an arm with twenty - the height of",
+          "a band, not its width, is the comparison.")
+}
+
+#' Mean composition per group from the pooled reads: stack_genus_by_farming / _date_farming / _crop,
+#' one bar per group instead of one PNG per grouping.
+tx_group_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, scope = "farming") {
+    shiny::validate(shiny::need(scope %in% unname(TX_SCOPES),
+                                "That grouping is not published as pooled reads."))
+    g <- tx_stack_data(amp, rank, top, scope = scope)
+    d <- g$d
+    lab <- names(TX_SCOPES)[match(scope, unname(TX_SCOPES))]
+    if (scope == "date_farming") {
+        d[, arm := sub(".* \\| ", "", as.character(scope_id))]
+        d[, arm := factor(as.character(farm_arm(arm)), levels = FARM_LEVELS)]
+    }
+    p <- ggplot(d, aes(scope_id, pct, fill = taxon)) + geom_col() +
+        labs(x = lab, y = "% of the group's pooled reads", fill = rank,
+             title = sprintf("Composition by %s - %s", lab, amp),
+             subtitle = sprintf("%s level, %d %ss by name; %.0f%% of the pooled reads keep a name",
+                                rank, tx_named(d), rank_plural(rank), tx_top_share(d))) +
+        taxon_fill("Spectral", keys = 2) + qc_theme(9) +
+        theme(legend.box.just = "left")
+    if (scope == "date_farming") p + facet_wrap(~ arm, scales = "free_x", ncol = 2) else p
+}
+
+#' The top genera over the libraries as a heatmap: heatmap_top30_*.png, with the number of rows and
+#' the libraries in view as inputs.
+tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, arm = "", dates = "") {
+    sm <- tx_samples(amp, arm, dates)
+    tx <- sql(paste0("SELECT taxon, total_reads FROM taxa WHERE amplicon = ? AND rank = ?"),
+              list(amp, rank))
+    tops <- head(tx[order(-total_reads)], top)
+    d <- sql(paste0("SELECT scope_id AS sample_id, taxon, pct FROM taxa_abundance",
+                    " WHERE amplicon = ? AND rank = ? AND scope = 'sample'"), list(amp, rank))
+    d <- d[sample_id %in% sm$sample_id & taxon %in% tops$taxon]
+    shiny::validate(shiny::need(nrow(d) > 0, "No tile in view carries one of these taxa."))
+    d <- merge(d, sm[, .(sample_id, arm)], by = "sample_id")
+    # rev() on both axes: the most abundant genus and the oldest library land top-left, as in the
+    # pipeline figure, so the two can be read side by side.
+    d[, sample_id := factor(sample_id, levels = rev(sm$sample_id))]
+    d[, taxon := factor(taxon, levels = rev(tops$taxon))]
+    ggplot(d, aes(sample_id, taxon, fill = pct)) +
+        geom_tile() +
+        facet_wrap(~ arm, ncol = 1, scales = "free_x") +
+        scale_fill_distiller(palette = "YlGnBu", trans = "log1p", name = "% reads") +
+        labs(x = NULL, y = NULL,
+             title = sprintf("%d most abundant %ss over the libraries - %s",
+                             uniqueN(d$taxon), rank_plural(rank), amp),
+             subtitle = sprintf("%d libraries; a blank tile means the %s had no read in that library, which is a statement about depth, not about the soil",
+                                uniqueN(d$sample_id), rank)) +
+        qc_theme(8) +
+        theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 5),
+              panel.grid = element_blank())
+}
+
+#' Rank-abundance curve with the cumulative share: rank_abundance_*.png.
+tx_rank_abund_plot <- function(amp = "16S", rank = "genus") {
+    d <- sql(paste0("SELECT taxon, reads, pct FROM taxa_abundance",
+                    " WHERE amplicon = ? AND rank = ? AND scope = 'all' ORDER BY reads DESC"),
+             list(amp, rank))
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                sprintf("%s publishes no pooled %s table.", amp, rank)))
+    d[, `:=`(rank_no = seq_len(.N), cumulative = cumsum(pct))]
+    ggplot(d, aes(rank_no, pct)) +
+        geom_line(linewidth = 1.1) + geom_point(size = 1.2) +
+        geom_line(aes(rank_no, cumulative), colour = "grey30", linetype = 2) +
+        scale_x_log10() +
+        labs(x = sprintf("%s rank (1 = most abundant)", rank), y = "% of all reads",
+             title = sprintf("Rank-abundance curve - %s", amp),
+             subtitle = sprintf("%s %ss with at least one read; dashed line = cumulative share",
+                                fmt_int(nrow(d)), rank_plural(rank))) +
+        qc_theme()
+}
+
+#' Detection frequency against mean relative abundance: prevalence_abundance_*.png. The point of it
+#' is which genera a change would be a statement about, so the abundant-and-ubiquitous corner is the
+#' one a dashboard should be showing.
+tx_prev_plot <- function(amp = "16S", rank = "genus", label = TX_LABEL_N) {
+    g <- sql(paste0("SELECT taxon, n_asvs, n_samples, pct_samples, mean_sample_pct, total_reads",
+                    " FROM taxa WHERE amplicon = ? AND rank = ?"), list(amp, rank))
+    shiny::validate(shiny::need(nrow(g) > 0,
+                                sprintf("%s publishes no %s taxa.", amp, rank)))
+    lab <- head(g[order(-total_reads)], max(label, 0L))
+    ggplot(g, aes(pct_samples, mean_sample_pct, size = total_reads)) +
+        geom_point(alpha = 0.55, colour = "grey35") +
+        geom_text(data = lab, aes(label = taxon), size = 2.5, vjust = -0.6, colour = "grey20") +
+        scale_x_continuous(labels = function(x) paste0(x, "%")) +
+        labs(x = "% of libraries present in", y = "mean % of a library", size = "reads",
+             title = sprintf("How common are the %ss? - %s", rank_plural(rank), amp),
+             subtitle = sprintf("each point is one %s (%s %ss); marker size = total reads, log-scaled",
+                                rank, fmt_int(nrow(g)), rank_plural(rank))) +
+        qc_theme()
+}
+
+#' Genus richness per library by arm and date: genus_richness_*.png. Counted before rarefaction,
+#' which is the caveat the figure has to carry.
+tx_richness_plot <- function(amp = "16S", dates = "") {
+    d <- tx_samples(amp, "", dates)
+    d <- d[!is.na(n_genera_observed)]
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                sprintf("%s publishes no genus richness for these libraries.", amp)))
+    ggplot(d, aes(arm, n_genera_observed, fill = arm)) +
+        geom_boxplot(outlier.shape = NA, alpha = 0.75) +
+        geom_jitter(width = 0.15, size = 1.5) +
+        facet_wrap(~ sampling_date) +
+        scale_fill_manual(values = FARM_COLOURS, name = "farming practice", drop = FALSE,
+                          na.value = "#b0b7bd") +
+        labs(x = NULL, y = "genera with >= 1 read",
+             title = sprintf("Genus richness per library - %s", amp),
+             subtitle = "counted before rarefaction, so this tracks library size as well as variety") +
+        qc_theme()
+}
+
+#' The most abundant fungal species, coloured by family: top_species_ITS.png. ITS-only on purpose.
+tx_species_plot <- function(amp = "ITS", n = TX_SPECIES_N) {
+    shiny::validate(shiny::need(
+        identical(amp, "ITS"),
+        paste("This figure is ITS-only: SILVA names no 16S taxon below genus, so the published 16S",
+              "species rows only mirror the genus level and a 16S species bar would be a second name",
+              "for the same sequence. Pick ITS to read the fungal species.")))
+    sp <- sql(paste0("SELECT taxon, total_reads, family, assigned_to FROM taxa",
+                     " WHERE amplicon = 'ITS' AND rank = 'species'"), NULL)
+    shiny::validate(shiny::need(nrow(sp) > 0, "This run publishes no ITS species labels."))
+    sp[is.na(family) | !nzchar(family), family := "family not classified"]
+    sp[, unresolved := fifelse(assigned_to != "species", " (genus at best)", "")]
+    top <- head(sp[order(-total_reads)], n)
+    nres <- sum(sp$assigned_to == "species")
+    ggplot(top, aes(reorder(taxon, total_reads), total_reads / 1000, fill = family)) +
+        geom_col() + coord_flip() +
+        taxon_fill("Set2", keys = 3, other = NULL) +
+        labs(x = NULL, y = "thousand reads", fill = "family",
+             title = "The most abundant fungal species",
+             subtitle = sprintf("ITS: %s species labels in UNITE, %d of them resolved below genus; bar colour = family",
+                                fmt_int(nrow(sp)), nres)) +
+        qc_theme(9)
+}
+
+#' How far down the taxonomy each label actually reaches, both amplicons at once: rank_resolution.png.
+#' Not filtered by the amplicon input, because the comparison between the two is the figure.
+tx_resolution_plot <- function() {
+    d <- sql("SELECT amplicon, rank, assigned_to, COUNT(*) AS taxa FROM taxa GROUP BY 1, 2, 3", NULL)
+    shiny::validate(shiny::need(nrow(d) > 0, "This run publishes no taxa table."))
+    d[is.na(assigned_to), assigned_to := "not classified"]
+    d[, rank := factor(rank, levels = intersect(TX_RANK_LEVELS, unique(rank)))]
+    ggplot(d, aes(rank, taxa, fill = assigned_to)) +
+        geom_col() +
+        facet_wrap(~ amplicon, scales = "free") +
+        labs(x = "rank of the label", y = "taxa at that rank", fill = "classified down to",
+             title = "How deep does the taxonomy get resolved?",
+             subtitle = "one bar per label rank; colours name the deepest rank the lineage reaches, never an arm") +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 30, hjust = 1), legend.box.just = "left")
+}
+
+#' The taxa behind the figures as a table: prevalence, read share and how deep each lineage was
+#' classified. This is what the stacked bars and the prevalence point plot are drawn from.
+tx_taxa_table <- function(amp = "16S", rank = "genus") {
+    x <- sql(paste0("SELECT taxon, n_asvs, n_samples, pct_samples, total_reads,",
+                    " pct_of_filtered_reads, mean_sample_pct, max_sample_pct, assigned_to,",
+                    " phylum, family FROM taxa WHERE amplicon = ? AND rank = ?",
+                    " ORDER BY total_reads DESC"), list(amp, rank))
+    shiny::validate(shiny::need(nrow(x) > 0,
+                                sprintf("%s publishes no %s taxa.", amp, rank)))
+    x[]
+}
+
+# ---- Differential abundance ---------------------------------------------------------------
+# The dashboard's copy of pipeline/40_da.R: the DESeq2 farming contrast (volcano, fold change
+# against abundance, the effect sizes of the genera that cleared the bar, the two counting units
+# against each other), the IndVal.g indicators that answer where a fold change does not, and the
+# sensitivity grid that says which findings are the model's and which are the filters'. pipeline/
+# keeps its PNGs; these read da_deseq2, indicator_species, da_sensitivity and da_compare_farming
+# from the same run, so a rerun of Rscript pipeline/run.R is all this tab ever needs.
+#
+# Two colour rules carry over from pipeline/plots_theme.R: vermillion means flagged and is never a
+# farming arm, and where a bar or point is coloured by an arm it means the genus is higher in that
+# arm - the same blue and green every other figure here uses.
+
+# The two counting units step 11 refits the same model on. The label says what the reader is
+# looking at, the short one fits inside a sentence.
+DA_UNITS <- c("plot x date units (the independent counting unit)" = "unit",
+              "libraries (both cores of one plot counted)" = "sample")
+DA_UNIT_SHORT <- c(unit = "plot x date unit", sample = "library")
+DA_UNIT_PLURAL <- c(unit = "plot x date units", sample = "libraries")
+DA_ALPHA <- 0.05        # the adjusted p the published table calls significant at
+DA_LABEL_N <- 8L        # genera the volcano labels
+DA_IND_TOP <- 6L        # indicator bars per arm inside a panel
+DA_FLAG <- c(`FALSE` = "grey62", `TRUE` = "#d55e00")
+DA_SCHEMES <- c(within_date = "permuted within sampling date",
+                within_block = "permuted within block")
+
+#' What a counting unit is called on this tab.
+da_unit_lab <- function(unit) {
+    l <- names(DA_UNITS)[match(unit, unname(DA_UNITS))]
+    ifelse(is.na(l), as.character(unit), l)
+}
+da_unit_short <- function(unit) {
+    l <- DA_UNIT_SHORT[[unit]]
+    if (is.null(l)) as.character(unit) else l
+}
+da_unit_plural <- function(unit) {
+    l <- DA_UNIT_PLURAL[[unit]]
+    if (is.null(l)) as.character(unit) else l
+}
+
+#' The DESeq2 rows of one amplicon and counting unit, as step 11 published them.
+da_rows <- function(amp = "ITS", unit = "unit") {
+    d <- sql(paste0("SELECT taxon, baseMean, lfc_shrunk, lfc_wald, lfc_se, pvalue, padj,",
+                    " significant, significant_strict, tested, filter_reason,",
+                    " mean_norm_conventional, mean_norm_regenerative, n_columns,",
+                    " n_columns_present, n_taxa_tested, shrink_method, design, contrast",
+                    " FROM da_deseq2 WHERE amplicon = ? AND unit = ?"), list(amp, unit))
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                sprintf("This run publishes no DESeq2 contrast for %s on %s.",
+                                        amp, da_unit_short(unit))))
+    d[, `:=`(tested = as.logical(tested), significant = as.logical(significant),
+             significant_strict = as.logical(significant_strict))]
+    d[]
+}
+
+#' The genera the volcano labels: the smallest adjusted p-values among the genera that were actually
+#' tested. Sorting on padj alone cannot do this, because data.table sorts NA first and every genus
+#' the abundance filter dropped has no p at all - a plain head(x[order(padj)]) then labels nothing
+#' but dropped genera and leaves the tested ones unnamed.
+da_labels <- function(x, n = DA_LABEL_N) {
+    head(x[is.finite(padj) & tested][order(padj)], max(n, 0L))$taxon
+}
+
+#' The figure a DESeq2 run is read from: effect size against evidence, with the unshrunk estimate
+#' drawn where shrinkage moved it. volcano_*.png in the pipeline.
+da_volcano_plot <- function(amp = "ITS", unit = "unit", label = DA_LABEL_N) {
+    x <- da_rows(amp, unit)
+    x[, `:=`(y = -log10(pmax(padj, 1e-300)))]
+    x[, shown := fifelse(taxon %in% da_labels(x, label), taxon, "")]
+    # genera the prevalence/count filters dropped have no fold change or p, so they are not points
+    xv <- x[!is.na(padj) & !is.na(lfc_wald) & !is.na(lfc_shrunk)]
+    xv[, moved := abs(lfc_wald - lfc_shrunk) > 0.05]
+    ns <- sum(x$significant, na.rm = TRUE)
+    # a legend key no point can reach is not an encoding: where nothing was found the points go to
+    # one grey and the sentence saying so carries it instead
+    flagged <- ns > 0L
+    pts <- if (flagged) geom_point(alpha = 0.75) else geom_point(alpha = 0.7, colour = "grey45")
+    p <- if (flagged) {
+        ggplot(xv, aes(lfc_shrunk, y, colour = significant, size = tested)) +
+            scale_colour_manual(values = DA_FLAG, breaks = c(FALSE, TRUE),
+                                labels = c("not significant", "significant"), name = NULL)
+    } else {
+        ggplot(xv, aes(lfc_shrunk, y, size = tested))
+    }
+    p +
+        geom_segment(aes(x = lfc_shrunk, xend = lfc_wald, y = y, yend = y),
+                     data = function(z) z[(moved)], colour = "grey72", linewidth = 0.35,
+                     inherit.aes = FALSE) +
+        pts +
+        geom_hline(yintercept = -log10(DA_ALPHA), linetype = 2, colour = "grey45") +
+        geom_vline(xintercept = 0, colour = "grey80") +
+        geom_text(aes(label = shown), size = 2.3, vjust = -0.7, show.legend = FALSE) +
+        scale_size_manual(values = c(`TRUE` = 1.6, `FALSE` = 0.7), guide = "none") +
+        labs(x = "log2 fold change, regenerative against conventional (apeglm-shrunk)",
+             y = expression(-log[10] * " adjusted p"),
+             title = sprintf("DESeq2 volcano - %s, %s", amp, da_unit_lab(unit)),
+             subtitle = sprintf("%s of %s genera tested; %d significant at adjusted p < %s%s",
+                                fmt_int(sum(x$tested)), fmt_int(nrow(x)), ns,
+                                format(DA_ALPHA, trim = TRUE),
+                                if (flagged) "" else " - every point is drawn in one grey")) +
+        qc_theme() + theme(legend.title = element_blank())
+}
+
+#' Fold change against abundance: the vertical fan at low counts is where the unreliable estimates
+#' live, which is what the baseMean filter of the model exists for. ma_*.png in the pipeline.
+da_ma_plot <- function(amp = "ITS", unit = "unit") {
+    x <- da_rows(amp, unit)
+    ns <- sum(x$significant, na.rm = TRUE)
+    flagged <- ns > 0L
+    d <- x[baseMean > 0 & !is.na(lfc_shrunk)]
+    shiny::validate(shiny::need(nrow(d) > 0, "No genus in view has both a count and a fold change."))
+    pts <- if (flagged) {
+        geom_jitter(aes(colour = significant), width = 0.15, height = 0, alpha = 0.6, size = 1.4)
+    } else {
+        geom_jitter(width = 0.15, height = 0, alpha = 0.55, size = 1.4, colour = "grey45")
+    }
+    p <- ggplot(d, aes(baseMean, lfc_shrunk)) +
+        geom_hline(yintercept = 0, colour = "grey70") + pts +
+        scale_x_log10() + scale_y_continuous(breaks = function(x) x, labels = function(x) x)
+    if (flagged) p <- p + scale_colour_manual(values = DA_FLAG, breaks = c(FALSE, TRUE),
+                                              labels = c("not significant", "significant"),
+                                              name = NULL)
+    p + labs(x = "mean normalised count (log)", y = "log2 fold change (apeglm-shrunk)",
+             title = sprintf("DESeq2 fold change against abundance - %s, %s", amp, da_unit_lab(unit)),
+             subtitle = sprintf("one point per genus; the shrunk estimate is tight at low counts on purpose, a genus seen in two %s cannot be resolved",
+                                da_unit_plural(unit))) +
+        qc_theme() + theme(legend.title = element_blank())
+}
+
+#' The genera that cleared the bar, or the sentence saying none did.
+da_sig <- function(amp = "ITS", unit = "unit") {
+    x <- da_rows(amp, unit)
+    s <- x[significant %in% TRUE]
+    shiny::validate(shiny::need(
+        nrow(s) > 0,
+        sprintf(paste("%s of %s tested genera reach adjusted p < %s at %s level, so there is no",
+                      "effect size to draw here. The volcano above shows the ceiling this run reaches"),
+                nrow(s), fmt_int(sum(x$tested)), format(DA_ALPHA, trim = TRUE), da_unit_short(unit))))
+    s[]
+}
+
+#' Which genera respond to the farming practice, with both estimators on one line: da_bar_*.png.
+#'
+#' The bar is the apeglm-shrunk effect while the whisker belongs to the unshrunk Wald estimate
+#' (lfc_se is its standard error), so the two are drawn as one unit with a connector to the bar end.
+#' When shrinkage flattens the whole set, the figure becomes a forest plot of the Wald values
+#' instead, and the ring shows what shrinkage took off.
+da_bar_plot <- function(amp = "ITS", unit = "unit") {
+    sig <- da_sig(amp, unit)
+    flat <- max(abs(sig$lfc_shrunk), na.rm = TRUE) < 0.1
+    # flat is one TRUE/FALSE for the whole figure, so it cannot go through fifelse()
+    sig[, c("bar", "ring") := if (isTRUE(flat)) .(lfc_wald, lfc_shrunk) else .(lfc_shrunk, lfc_wald)]
+    sig[, arm := fifelse(bar > 0, "regenerative", "conventional")]
+    sig[, taxon_f := reorder(taxon, bar)]
+    sig <- sig[order(bar)]
+    sub <- sprintf("%d genera with adjusted p < %s; colour is the arm the genus is higher in%s",
+                   nrow(sig), format(DA_ALPHA, trim = TRUE),
+                   if (flat) " - the shrunk effects sit at about zero, so the marks show the unshrunk estimates and that spread is what shrinkage takes away" else "")
+    marks <- if (flat)
+        list(geom_segment(aes(x = taxon_f, xend = taxon_f, y = 0, yend = bar), colour = "grey82",
+                          linewidth = 0.8),
+             geom_point(aes(y = bar), size = 2.8))
+    else
+        list(geom_col(width = 0.7),
+             geom_segment(aes(x = taxon_f, xend = taxon_f, y = bar, yend = ring),
+                          colour = "grey55", linewidth = 0.4))
+    p <- ggplot(sig, aes(taxon_f, bar, fill = arm, colour = arm)) + marks +
+        geom_errorbar(aes(ymin = lfc_wald - 1.96 * lfc_se, ymax = lfc_wald + 1.96 * lfc_se),
+                      width = 0.15, linewidth = 0.4, colour = "grey30") +
+        geom_point(aes(y = ring), shape = 21, fill = "white", colour = "grey20", size = 1.8) +
+        coord_flip() +
+        scale_fill_manual(values = FARM_COLOURS, breaks = c("conventional", "regenerative"),
+                          name = NULL, guide = if (flat) "none" else "legend") +
+        scale_colour_manual(values = FARM_COLOURS, breaks = c("conventional", "regenerative"),
+                            name = NULL, guide = if (flat) "legend" else "none") +
+        labs(x = NULL,
+             y = if (flat) "log2 fold change (unshrunk dot, shrunk ring)"
+                 else "log2 fold change (shrunk bar, unshrunk ring + whisker)",
+             title = sprintf("Which genera respond to the farming practice - %s", amp),
+             subtitle = sub) +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 8), legend.box.just = "left")
+    p
+}
+
+#' The counts the fold changes come from, per arm: da_armmeans_*.png. Read the size of the bar
+#' before the size of the ratio, because a genus present in one unit only shows a large fold change
+#' on a small count.
+da_armmeans_plot <- function(amp = "ITS", unit = "unit") {
+    sig <- da_sig(amp, unit)
+    long <- data.table::melt(sig[, .(taxon, conventional = mean_norm_conventional,
+                                     regenerative = mean_norm_regenerative)],
+                             id.vars = "taxon", variable.name = "arm", value.name = "count")
+    long[, arm := factor(arm, levels = c("conventional", "regenerative"))]
+    long[, taxon := reorder(taxon, count)]
+    ggplot(long, aes(taxon, count, fill = arm)) +
+        geom_col(position = position_dodge(0.75)) +
+        facet_wrap(. ~ arm, ncol = 1, scales = "free_y", strip.position = "left") +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        labs(x = NULL, y = "mean normalised count",
+             title = sprintf("Abundance of these genera per arm - %s", amp),
+             subtitle = sprintf("%s: counts averaged over the %ss, dodged by arm; each panel keeps its own axis scale, so equal bar heights are not equal counts",
+                                da_unit_lab(unit), da_unit_short(unit))) +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
+}
+
+#' The same model on both counting units: da_unit_vs_sample_*.png. The library-level run reaches
+#' significance more often because the two cores of one plot are counted twice, which is why the
+#' unit-level column is the headline of the published database.
+da_unit_vs_sample_plot <- function(amp = "ITS") {
+    d <- sql(paste0("SELECT taxon, unit, lfc_shrunk, padj, significant FROM da_deseq2",
+                    " WHERE amplicon = ?"), list(amp))
+    have <- unique(d$unit)
+    shiny::validate(shiny::need(all(c("unit", "sample") %in% have),
+                                sprintf("%s is published on one counting unit only, so there is nothing to compare.",
+                                        amp)))
+    wide <- dcast(d, taxon ~ unit, value.var = c("lfc_shrunk", "padj", "significant"), sep = "_")
+    wv <- wide[!is.na(lfc_shrunk_unit) & !is.na(lfc_shrunk_sample)]
+    shiny::validate(shiny::need(nrow(wv) > 0, "No genus is tested on both counting units."))
+    wv <- wv[, sig_unit := fifelse(pmax(padj_unit, 1e-300) < DA_ALPHA, TRUE, FALSE)]
+    flagged <- any(wv$sig_unit, na.rm = TRUE)
+    wv[, sig_unit := factor(sig_unit, levels = c(FALSE, TRUE))]
+    p <- ggplot(wv, aes(lfc_shrunk_sample, lfc_shrunk_unit)) +
+        geom_abline(intercept = 0, slope = 1, linetype = 2, colour = "grey50")
+    p <- if (flagged) {
+        p + geom_point(aes(colour = sig_unit), size = 1.8, alpha = 0.7) +
+            scale_colour_manual(values = DA_FLAG, breaks = c(FALSE, TRUE),
+                                labels = c("unit-level n.s.", "unit-level significant"),
+                                name = NULL)
+    } else {
+        p + geom_point(size = 1.8, alpha = 0.6, colour = "grey45")
+    }
+    p + labs(x = "log2 fold change, libraries (the two cores of one plot counted twice)",
+             y = "log2 fold change, plot x date units (the independent counting unit)",
+             title = sprintf("The two DESeq2 units compared - %s", amp),
+             subtitle = sprintf("%s genera tested on both, same model, both apeglm-shrunk; the diagonal is where the two agree exactly",
+                                fmt_int(nrow(wv)))) +
+        qc_theme() + theme(legend.title = element_blank())
+}
+
+# ---- Indicator species and the sensitivity of a finding ------------------------------------
+
+#' The IndVal.g rows step 11 published for one amplicon.
+da_indicator_rows <- function(amp = "ITS") {
+    sql(paste0("SELECT taxon, indicator_arm, indicator_value, p_value, permutation_scheme,",
+               " n_permutations, n_genera_tested, mean_count_conventional,",
+               " mean_count_regenerative, prevalence_conventional, prevalence_regenerative",
+               " FROM indicator_species WHERE amplicon = ?"), list(amp))
+}
+
+#' Why the indicator figure is not drawn, in as many words as the pipeline's index note: a forest of
+#' bars that all fail the same threshold carries no more information than this sentence.
+da_indicator_note <- function(amp = "ITS") {
+    d <- da_indicator_rows(amp)
+    if (!nrow(d))
+        return(sprintf("%s: no IndVal.g run is published, so there is no indicator figure to draw.",
+                       amp))
+    np <- max(d$n_permutations, na.rm = TRUE)
+    floor_p <- if (is.finite(np)) 1 / (np + 1) else NA_real_
+    sprintf(paste("%s: no genus reaches p < %s as an indicator of either farming arm, out of %s",
+                  "genera tested and %s rows published, down to p %s (%d permutations, so the",
+                  "smallest p any genus could reach is %s). The figure that would have shown this is",
+                  "not drawn; indicator_species stays queryable."),
+            amp, format(DA_ALPHA, trim = TRUE), fmt_int(max(d$n_genera_tested, na.rm = TRUE)),
+            fmt_int(nrow(d)), alpha_p_lab(max(d$p_value, na.rm = TRUE)), np,
+            if (is.na(floor_p)) "n/a" else round(floor_p, 3))
+}
+
+#' Genera faithful to one farming arm: indicators_top_*.png. IndVal.g is high only when a genus is
+#' both comparatively abundant in an arm and found in most of that arm's units, which is a different
+#' claim from a fold change and survives when no fold change clears the multiple-testing threshold.
+da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
+    d <- da_indicator_rows(amp)
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                sprintf("%s: no indicator test is published for this amplicon.", amp)))
+    sig <- d[p_value < DA_ALPHA]
+    shiny::validate(shiny::need(nrow(sig) > 0, da_indicator_note(amp)))
+    np <- max(d$n_permutations, na.rm = TRUE)
+    floor_p <- if (is.finite(np)) 1 / (np + 1) else NA_real_
+    # one row per genus and scheme: the best p of that combination
+    one <- sig[order(p_value, -indicator_value)][, .SD[1], by = .(taxon, permutation_scheme)]
+    # the cap is per arm inside a panel, not per panel: capping overall once left an arm with no bar
+    # at all while eight of its genera cleared p < 0.05
+    top <- one[, head(.SD[order(-indicator_value)], top_arm), by = .(permutation_scheme, indicator_arm)]
+    top[, arm := as.character(farm_arm(indicator_arm))]
+    top[, scheme_lab := DA_SCHEMES[as.character(permutation_scheme)]]
+    top[, lab := reorder(taxon, indicator_value)]
+    narm <- one[, .(g = uniqueN(taxon)), by = indicator_arm]
+    ggplot(top, aes(indicator_value, lab, fill = arm)) +
+        geom_col(width = 0.7) +
+        geom_text(aes(label = paste0("p ", ifelse(p_value < 0.01,
+                                                   formatC(p_value, format = "fg", digits = 2),
+                                                   sprintf("%.3f", p_value)))),
+                  hjust = -0.12, size = 2.6) +
+        facet_wrap(~ scheme_lab, scales = "free_y", ncol = 2) +
+        coord_cartesian(xlim = c(0, 1.18)) +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd") +
+        labs(x = "IndVal.g (0 to 1: abundant in the arm and faithful to it)", y = NULL, fill = NULL,
+             title = sprintf("Genera faithful to one farming arm - %s", amp),
+             subtitle = sprintf("up to %d genera per arm in each panel; this run keeps %d conventional and %d regenerative at p < %s in total, some under both schemes",
+                                top_arm, narm[indicator_arm == "conventional", g],
+                                narm[indicator_arm == "regenerative", g],
+                                format(DA_ALPHA, trim = TRUE)),
+             caption = sprintf("p from %s permutations, so no genus can reach below %s",
+                               fmt_int(np), if (is.na(floor_p)) "n/a" else round(floor_p, 3))) +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 0, hjust = 1), legend.box.just = "left")
+}
+
+#' How much of the result survives the modelling choices: robustness_variants_*.png. A genus at the
+#' far right is the analysis talking, not the dial; one at one or two is the filter's.
+da_robust_plot <- function(amp = "ITS") {
+    dd <- sql(paste0("SELECT taxon, variant, analysis_unit, significant, n_variants_tested,",
+                     " n_variants_significant, lfc_wald, filter_base_mean, prevalence,",
+                     " drop_failed_libraries FROM da_sensitivity WHERE amplicon = ?"), list(amp))
+    shiny::validate(shiny::need(
+        nrow(dd) > 0,
+        sprintf(paste("%s publishes no sensitivity grid - step 11 refits the farming contrast under",
+                      "several filter settings for ITS only in this run, so there is no robustness",
+                      "to count here. Pick ITS to read it."), amp)))
+    gen <- unique(dd[significant %in% TRUE, .(taxon, n_variants_tested, n_variants_significant)])
+    shiny::validate(shiny::need(
+        nrow(gen) > 0,
+        sprintf(paste("%s: the sensitivity grid found no genus significant in any of its %d",
+                      "variants, so there is no robustness to draw. The grid still shows how often",
+                      "each variant tests anything at all, which the table underneath carries."),
+                amp, uniqueN(dd$variant))))
+    lfc <- dd[, .(lfc = median(lfc_wald, na.rm = TRUE)), by = taxon]
+    gen <- merge(gen, lfc, by = "taxon", all.x = TRUE)
+    gen[, arm := as.character(farm_arm(fifelse(is.na(lfc) | lfc == 0, "",
+                                               fifelse(lfc > 0, "regenerative", "conventional"))))]
+    gen[, lab := reorder(taxon, n_variants_significant)]
+    nv <- max(gen$n_variants_tested)
+    ggplot(gen, aes(n_variants_significant, lab, colour = arm)) +
+        geom_point(size = 3) +
+        geom_text(aes(label = paste0("of ", n_variants_tested)), hjust = -0.25, size = 2.6) +
+        scale_x_continuous(breaks = 0:nv, limits = c(0, nv + 0.9)) +
+        scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd") +
+        labs(x = sprintf("variants that call this genus significant, of %d run", nv), y = NULL,
+             title = sprintf("How much of the result survives the modelling choices - %s", amp),
+             subtitle = "one point per genus significant in at least one variant; colour is the arm the genus leans to",
+             caption = sprintf("%d variants of the same contrast: counting unit, abundance filter, prevalence filter and failed libraries in or out",
+                               uniqueN(dd$variant))) +
+        qc_theme(9) +
+        theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 8), legend.box.just = "left")
+}
+
+#' The published DESeq2 rows as a table, smallest adjusted p first (setorder puts the genera the
+#' filters dropped at the bottom, which is where they belong).
+da_table <- function(amp = "ITS", unit = "unit") {
+    d <- da_rows(amp, unit)
+    d <- d[, .(taxon, tested, filter_reason, baseMean, lfc_shrunk, lfc_wald, lfc_se, pvalue, padj,
+               significant, mean_norm_conventional, mean_norm_regenerative, n_columns,
+               n_taxa_tested, design)]
+    setorder(d, -significant, padj)
+    d[]
+}
+
+#' Genera each method of the farming contrast calls significant: the same counts the pipeline's
+#' index note gives, read from da_compare_farming so the two cannot drift apart.
+da_methods_note <- function(amp = "ITS") {
+    c <- sql(paste0("SELECT deseq2_unit_significant, deseq2_sample_significant,",
+                    " ancombc_v1_significant, ancombc2_significant, n_methods_significant",
+                    " FROM da_compare_farming WHERE amplicon = ?"), list(amp))
+    if (!nrow(c)) return("")
+    meth <- c(deseq2_unit = "DESeq2 on plot x date units", deseq2_sample = "DESeq2 on libraries",
+              ancombc_v1 = "ANCOM-BC v1", ancombc2 = "ANCOM-BC2")
+    sigc <- paste0(names(meth), "_significant")
+    ran <- !vapply(sigc, function(k) all(is.na(c[[k]])), TRUE)   # all NA: the method has no column here
+    cnt <- vapply(sigc, function(k) sum(c[[k]], na.rm = TRUE), 0L)
+    paste0("Genera each method calls significant (", amp, "): ",
+           paste0(meth, ifelse(ran, paste0(" finds ", cnt), " did not run"), collapse = ", "), ". ",
+           nrow(c), " genera enter the comparison at all: ", nrow(c[n_methods_significant == 0L]),
+           " are missed by every method that ran, ", nrow(c[n_methods_significant == 1L]),
+           " by exactly one and ", nrow(c[n_methods_significant >= 2L]), " by two or more.",
+           if (any(!ran)) paste0(" ", paste0(meth[!ran], collapse = " and "),
+                                 " has no column here because that run never finished - see run_info.") else "",
+           " A genus only one method sees stays a hypothesis, not a result. ANCOM-BC2 fits one model",
+           " per genus with a plot random intercept, so it has 22 units and no pseudoreplication, and",
+           " DESeq2 on plot x date units matches that counting while DESeq2 on libraries and ANCOM-BC",
+           " v1 do not; where two methods disagree, the one that matches the randomisation is the one",
+           " to believe.")
 }

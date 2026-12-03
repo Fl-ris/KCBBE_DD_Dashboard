@@ -53,3 +53,10 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
+
+# macOS
+.DS_Store
+
+# rendered output of GraphTest.Rmd
+GraphTest.nb.html
+GraphTest.pdf
