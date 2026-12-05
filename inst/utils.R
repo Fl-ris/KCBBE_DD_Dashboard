@@ -1182,9 +1182,6 @@ alpha_cross_plot <- function(dates = "") {
 TX_RANKS <- c("genus", "family", "order", "class", "phylum")
 # Rank order for the figures that show the whole ladder rather than one rank of it.
 TX_RANK_LEVELS <- c("kingdom", "phylum", "class", "order", "family", "genus", "species")
-# The group scopes taxa_abundance publishes pooled reads for; the name is what the reader sees.
-TX_SCOPES <- c("farming arm" = "farming", "date x farming arm" = "date_farming",
-               "covered crop" = "crop")
 TX_TOPN <- 12L          # taxa kept by name before the rest is lumped as 'other'
 TX_HEAT_K <- 30L        # genera drawn as heatmap rows
 TX_LABEL_N <- 12L       # genera labelled in the prevalence figure
@@ -1368,28 +1365,6 @@ tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", 
           "a band, not its width, is the comparison.")
 }
 
-#' Mean composition per group from the pooled reads: stack_genus_by_farming / _date_farming / _crop,
-#' one bar per group instead of one PNG per grouping.
-tx_group_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, scope = "farming") {
-    shiny::validate(shiny::need(scope %in% unname(TX_SCOPES),
-                                "That grouping is not published as pooled reads."))
-    g <- tx_stack_data(amp, rank, top, scope = scope)
-    d <- g$d
-    lab <- names(TX_SCOPES)[match(scope, unname(TX_SCOPES))]
-    if (scope == "date_farming") {
-        d[, arm := sub(".* \\| ", "", as.character(scope_id))]
-        d[, arm := factor(as.character(farm_arm(arm)), levels = FARM_LEVELS)]
-    }
-    p <- ggplot(d, aes(scope_id, pct, fill = taxon)) + geom_col() +
-        labs(x = lab, y = "% of the group's pooled reads", fill = rank,
-             title = sprintf("Composition by %s - %s", lab, amp),
-             subtitle = sprintf("%s level, %d %ss by name; %.0f%% of the pooled reads keep a name",
-                                rank, tx_named(d), rank_plural(rank), tx_top_share(d))) +
-        taxon_fill("Spectral", keys = 2) + qc_theme(9) +
-        theme(legend.box.just = "left")
-    if (scope == "date_farming") p + facet_wrap(~ arm, scales = "free_x", ncol = 2) else p
-}
-
 #' The top genera over the libraries as a heatmap: heatmap_top30_*.png, with the number of rows and
 #' the libraries in view as inputs.
 tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, arm = "", dates = "") {
@@ -1418,25 +1393,6 @@ tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, arm = "",
         qc_theme(8) +
         theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 5),
               panel.grid = element_blank())
-}
-
-#' Rank-abundance curve with the cumulative share: rank_abundance_*.png.
-tx_rank_abund_plot <- function(amp = "16S", rank = "genus") {
-    d <- sql(paste0("SELECT taxon, reads, pct FROM taxa_abundance",
-                    " WHERE amplicon = ? AND rank = ? AND scope = 'all' ORDER BY reads DESC"),
-             list(amp, rank))
-    shiny::validate(shiny::need(nrow(d) > 0,
-                                sprintf("%s publishes no pooled %s table.", amp, rank)))
-    d[, `:=`(rank_no = seq_len(.N), cumulative = cumsum(pct))]
-    ggplot(d, aes(rank_no, pct)) +
-        geom_line(linewidth = 1.1) + geom_point(size = 1.2) +
-        geom_line(aes(rank_no, cumulative), colour = "grey30", linetype = 2) +
-        scale_x_log10() +
-        labs(x = sprintf("%s rank (1 = most abundant)", rank), y = "% of all reads",
-             title = sprintf("Rank-abundance curve - %s", amp),
-             subtitle = sprintf("%s %ss with at least one read; dashed line = cumulative share",
-                                fmt_int(nrow(d)), rank_plural(rank))) +
-        qc_theme()
 }
 
 #' Detection frequency against mean relative abundance: prevalence_abundance_*.png. The point of it
@@ -1838,44 +1794,6 @@ da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
                                fmt_int(np), if (is.na(floor_p)) "n/a" else round(floor_p, 3))) +
         qc_theme(9) +
         theme(axis.text.x = element_text(angle = 0, hjust = 1), legend.box.just = "left")
-}
-
-#' How much of the result survives the modelling choices: robustness_variants_*.png. A genus at the
-#' far right is the analysis talking, not the dial; one at one or two is the filter's.
-da_robust_plot <- function(amp = "ITS") {
-    dd <- sql(paste0("SELECT taxon, variant, analysis_unit, significant, n_variants_tested,",
-                     " n_variants_significant, lfc_wald, filter_base_mean, prevalence,",
-                     " drop_failed_libraries FROM da_sensitivity WHERE amplicon = ?"), list(amp))
-    shiny::validate(shiny::need(
-        nrow(dd) > 0,
-        sprintf(paste("%s publishes no sensitivity grid - step 11 refits the farming contrast under",
-                      "several filter settings for ITS only in this run, so there is no robustness",
-                      "to count here. Pick ITS to read it."), amp)))
-    gen <- unique(dd[significant %in% TRUE, .(taxon, n_variants_tested, n_variants_significant)])
-    shiny::validate(shiny::need(
-        nrow(gen) > 0,
-        sprintf(paste("%s: the sensitivity grid found no genus significant in any of its %d",
-                      "variants, so there is no robustness to draw. The grid still shows how often",
-                      "each variant tests anything at all, which the table underneath carries."),
-                amp, uniqueN(dd$variant))))
-    lfc <- dd[, .(lfc = median(lfc_wald, na.rm = TRUE)), by = taxon]
-    gen <- merge(gen, lfc, by = "taxon", all.x = TRUE)
-    gen[, arm := as.character(farm_arm(fifelse(is.na(lfc) | lfc == 0, "",
-                                               fifelse(lfc > 0, "regenerative", "conventional"))))]
-    gen[, lab := reorder(taxon, n_variants_significant)]
-    nv <- max(gen$n_variants_tested)
-    ggplot(gen, aes(n_variants_significant, lab, colour = arm)) +
-        geom_point(size = 3) +
-        geom_text(aes(label = paste0("of ", n_variants_tested)), hjust = -0.25, size = 2.6) +
-        scale_x_continuous(breaks = 0:nv, limits = c(0, nv + 0.9)) +
-        scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd") +
-        labs(x = sprintf("variants that call this genus significant, of %d run", nv), y = NULL,
-             title = sprintf("How much of the result survives the modelling choices - %s", amp),
-             subtitle = "one point per genus significant in at least one variant; colour is the arm the genus leans to",
-             caption = sprintf("%d variants of the same contrast: counting unit, abundance filter, prevalence filter and failed libraries in or out",
-                               uniqueN(dd$variant))) +
-        qc_theme(9) +
-        theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 8), legend.box.just = "left")
 }
 
 #' The published DESeq2 rows as a table, smallest adjusted p first (setorder puts the genera the

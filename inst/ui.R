@@ -164,7 +164,23 @@ ui <- page_fluid(
                                              )
                 ),
         ),
-        nav_panel("Information", "..."),
+        nav_panel(
+            "Information",
+
+                # The references, moved here from a top-level menu of their own: two links did not
+                # carry a tab, and a reader who wants to know what these data rest on is already on
+                # the tab that says where they come from. Both open in a new tab, because leaving
+                # this dashboard to follow a link loses the figure a reader was looking at.
+                card(
+                    card_header("References"),
+                    p("The reference set of the project, in a shared Zotero group:", tags$br(),
+                      a("Zotero", href = "https://www.zotero.org/groups/6709354/kcbbe_dubbele_dijken",
+                        target = "_blank", rel = "noopener")),
+                    p("The Github repository for this dashboard:", tags$br(),
+                      a("Shiny", href = "https://github.com/Fl-ris/KCBBE_Datadashboard",
+                        target = "_blank", rel = "noopener"))
+                )
+        ),
         nav_panel(
             "Statistics",
 
@@ -340,20 +356,6 @@ ui <- page_fluid(
                                     footer = uiOutput("tx_stack_note"))),
 
                         fig_row(list(
-                            selectInput("txgr_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("txgr_rank", "Taxonomic rank:",
-                                        c("genus", "family", "order", "class", "phylum")),
-                            sliderInput("txgr_top", "Taxa kept by name:", 5, 40, 10, step = 1),
-                            selectInput("txgr_scope", "Group the pooled bars by:",
-                                        c("farming arm" = "farming",
-                                          "date x farming arm" = "date_farming",
-                                          "covered crop" = "crop"))
-                        ), fig_card("Composition per group, pooled reads", "tx_group", "620px",
-                                    footer = p(class = "small text-muted",
-                    "Pooled reads per group and not the mean of the per-library percentages, so a group with few libraries is dominated by those libraries; how many a bar rests on is published with the row. A bar that is mostly 'other' is the long tail of the community, not a missing measurement - the subtitle says what share of the pooled reads the named taxa carry. Where one bar differs from its neighbour, read the composition cards first: a difference between two dates is always also a difference in weather."))),
-
-                        fig_row(list(
                             selectInput("txhe_amp", "Amplicon:",
                                         c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txhe_rank", "Taxonomic rank:",
@@ -366,19 +368,6 @@ ui <- page_fluid(
                         ), fig_card("The most abundant taxa over the libraries", "tx_heat", "820px",
                                     footer = p(class = "small text-muted",
                     "One tile is the read share of one taxon in one library, on a logarithmic colour ramp - so a pale tile is a small share and not nothing, and a blank tile is a taxon with no read at all in that library, which says something about that library's depth rather than about the soil. The libraries keep the field's own order and each strip holds one farming arm, so a vertical band that runs straight through every library is a taxon that does not care how the field is farmed."))),
-
-                        fig_row(list(
-                            selectInput("txra_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("txra_rank", "Taxonomic rank:",
-                                        c("genus", "family", "order", "class", "phylum")),
-                            p(class = "small text-muted",
-                              "Pooled per amplicon: the arm and date filters of the other cards do
-                               not apply to this table.")
-                        ), fig_card("Rank-abundance: how many taxa carry the reads", "tx_rank_abund",
-                                    "460px",
-                                    footer = p(class = "small text-muted",
-                    "Relative abundance against rank on a log axis, with the cumulative share as the dashed line. A steep curve means a handful of taxa carry the soil community; the long tail is where the farming contrasts come from and why the composition figures need an 'other' band."))),
 
                         fig_row(list(
                             selectInput("txpr_amp", "Amplicon:",
@@ -498,14 +487,6 @@ ui <- page_fluid(
                     "IndVal.g per genus, coloured by the arm it indicates. The value is high only when a genus is both comparatively abundant in that arm and found in most of that arm's plot x date units, so it is a different claim from a fold change - and it survives when no fold change clears the multiple-testing threshold. The two panels permute the practice labels differently, within a sampling date and within a block, which is the difference between 'this genus separates the arms however you slice the trial' and 'it separates them inside a block, where date and place are held'. The p-values stand next to the bars because with a handful of units the resolution floor is part of the reading: a p at the floor means the genus beat every arrangement the restriction allows, and a p just above it may mean only that the trial is small. A shorter bar list is the slider in this rail, not an arm without indicators."))),
 
                         fig_row(list(
-                            selectInput("dart_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S"))
-                        ), fig_card("How much of the result survives the modelling choices",
-                                    "da_robust", "620px",
-                                    footer = p(class = "small text-muted",
-                    "The farming contrast refitted under several combinations of counting unit, abundance filter, prevalence filter and whether libraries that failed QC were kept, with every genus significant in at least one variant drawn at the number of variants that found it. A genus at the far right is the analysis talking, not the dial: it survives a unit-level run on independent plot x date units, a library-level run and every filter setting. A genus at one or two is the filter's, and the honest reading is that the published contrast depends on a choice the analysis makes once and never mentions. Colour is the arm the genus leans to, so a genus that flips direction between variants shows up as a colour that does not match its neighbours."))),
-
-                        fig_row(list(
                             selectInput("dat_amp", "Amplicon:",
                                         c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("dat_unit", "Counting unit:",
@@ -525,20 +506,6 @@ ui <- page_fluid(
                 )
         ),
         nav_panel("Correlations", "Correlations between features here."),
-        nav_menu(
-            "References",
-            "References:",
-            nav_item(a(
-                "Zotero", href = "https://www.zotero.org/groups/6709354/kcbbe_dubbele_dijken"
-            )),
-            "----",
-
-            "The Github repository for this dashboard:",
-            nav_item(a(
-                "Shiny", href = "https://github.com/Fl-ris/KCBBE_Datadashboard"
-            )),
-
-        ),
         nav_panel("Browse database", "Database stuff here..."),
     )
 

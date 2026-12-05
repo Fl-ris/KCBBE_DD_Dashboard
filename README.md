@@ -28,8 +28,8 @@ amplicons, empty states included) to check the two have not drifted apart.
 | Statistics / Phyloseq | `tree_plot()`, `bar_plot()`, `ord_plot()`, `heat_plot()`, `alpha_plot()` | `pipeline/10_alpha.R`, `20_beta.R`, `empress/` |
 | Statistics / Alpha diversity | `alpha_box_plot()`, `alpha_ci_plot()`, `alpha_heat_plot()`, `alpha_rare_plot()`, `alpha_scatter_plot()`, `alpha_cross_plot()` | `pipeline/10_alpha.R` |
 | Statistics / Species overview | `sankey_plot()`, `pie_plot()` | `pipeline/composition.R`, `empress/sankey.py` |
-| Statistics / Taxonomy | `tx_stack_plot()`, `tx_group_plot()`, `tx_heat_plot()`, `tx_rank_abund_plot()`, `tx_prev_plot()`, `tx_richness_plot()`, `tx_species_plot()`, `tx_resolution_plot()` | `pipeline/30_taxonomy.R` |
-| Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_armmeans_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()`, `da_robust_plot()` | `pipeline/40_da.R` |
+| Statistics / Taxonomy | `tx_stack_plot()`, `tx_heat_plot()`, `tx_prev_plot()`, `tx_richness_plot()`, `tx_species_plot()`, `tx_resolution_plot()` | `pipeline/30_taxonomy.R` |
+| Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_armmeans_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()` | `pipeline/40_da.R` |
 
 ## Finding the data
 
@@ -63,5 +63,5 @@ short for a tall figure scrolls it instead.
   independent one is plot x date units, and the library-level run reaches significance more often
   because the two cores of one plot are then counted twice. The unit-level column is the headline.
 * Where this run found nothing, the cards say so in words instead of drawing an empty figure: 16S
-  has no genus at adjusted p < 0.05 in either counting unit and publishes no sensitivity grid, so
-  its effect-size and robustness cards carry a sentence rather than a plot.
+  has no genus at adjusted p < 0.05 in either counting unit, so its effect-size card carries a
+  sentence rather than a plot.

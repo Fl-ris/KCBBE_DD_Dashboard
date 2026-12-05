@@ -239,14 +239,9 @@ server <- function(input, output, session) {
                         inp("txst", "top", 12), inp("txst", "arm", ""), inp("txst", "date", "")))
     })
 
-    output$tx_group <- renderPlot(tx_group_plot(inp("txgr", "amp", "16S"), inp("txgr", "rank", "genus"),
-                                                inp("txgr", "top", 10),
-                                                inp("txgr", "scope", "farming")))
     output$tx_heat <- renderPlot(tx_heat_plot(inp("txhe", "amp", "16S"), inp("txhe", "rank", "genus"),
                                               inp("txhe", "top", 30), inp("txhe", "arm", ""),
                                               inp("txhe", "date", "")))
-    output$tx_rank_abund <- renderPlot(tx_rank_abund_plot(inp("txra", "amp", "16S"),
-                                                          inp("txra", "rank", "genus")))
     output$tx_prev <- renderPlot(tx_prev_plot(inp("txpr", "amp", "16S"), inp("txpr", "rank", "genus"),
                                               inp("txpr", "label", 12)))
     output$tx_richness <- renderPlot(tx_richness_plot(inp("txri", "amp", "16S"),
@@ -296,7 +291,6 @@ server <- function(input, output, session) {
     output$da_unit_vs_sample <- renderPlot(da_unit_vs_sample_plot(inp("daut", "amp", "ITS")))
     output$da_indicators <- renderPlot(da_indicator_plot(inp("dain", "amp", "ITS"),
                                                         inp("dain", "top", 6)))
-    output$da_robust <- renderPlot(da_robust_plot(inp("dart", "amp", "ITS")))
 
     da_tbl <- reactive(da_table(inp("dat", "amp", "ITS"), inp("dat", "unit", "unit")))
 
