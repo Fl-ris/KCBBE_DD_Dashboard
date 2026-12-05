@@ -43,7 +43,7 @@ server <- function(input, output, session) {
                                                     inp("cma", "metric", "Shannon")))
 
     # ---- Species overview ---------------------------------------------------------------------
-    # Sankey flows and one pie, from out/dashboard.sqlite and composition.csv. The flows take the
+    # Sankey flows and one pie, from out/database.db and composition.csv. The flows take the
     # arm filter; the pie lists the libraries of its own amplicon, so picking ITS there does not
     # depend on what the Sankey above it happens to show.
     tax_sel <- reactive({

@@ -81,7 +81,7 @@ ui <- page_fluid(
         nav_panel(
             "QC",
 
-                # Quality control of how the data were produced, from pipeline/out/dashboard.sqlite.
+                # Quality control of how the data were produced, from pipeline/out/database.db.
                 # The one place where the controls are shared rather than per figure: the numbers,
                 # the flags and every plot here have to be graded on the same selection of libraries,
                 # or two cards could disagree about what is in view. The notes sit under the plots

@@ -8,7 +8,7 @@ library(DBI)
 library(data.table)
 
 # ---- The published tables ---------------------------------------------------------------
-# pipeline/run.R writes pipeline/out/dashboard.sqlite and pipeline/composition.R writes the pie
+# pipeline/run.R writes pipeline/out/database.db and pipeline/composition.R writes the pie
 # table next to its figures. Those stay in the pipeline repo: KCBBE_DIR points at its root, or it
 # is found by name next to this checkout.
 
@@ -29,7 +29,7 @@ PIPE_REPO <- "KCBBE_Datadashboard"
 
 #' A directory holding the published pipeline output this dashboard reads.
 published <- function(dir) {
-    file.exists(file.path(dir, "pipeline", "out", "dashboard.sqlite"))
+    file.exists(file.path(dir, "pipeline", "out", "database.db"))
 }
 
 pipe_root <- local({
@@ -53,7 +53,7 @@ pipe_root <- local({
                 if (!is.null(hit)) break
             }
             if (is.null(hit)) {
-                stop("no pipeline/out/dashboard.sqlite found - set KCBBE_DIR to the root of the ",
+                stop("no pipeline/out/database.db found - set KCBBE_DIR to the root of the ",
                      PIPE_REPO, " checkout that holds the published pipeline output")
             }
         }
@@ -67,7 +67,7 @@ sql <- function(stmt, params = NULL) {
     # hand over an empty one whenever nothing was picked
     if (!length(params)) params <- NULL
     con <- dbConnect(RSQLite::SQLite(),
-                     file.path(pipe_root(), "pipeline", "out", "dashboard.sqlite"))
+                     file.path(pipe_root(), "pipeline", "out", "database.db"))
     on.exit(dbDisconnect(con))
     as.data.table(dbGetQuery(con, stmt, params = params))
 }
@@ -154,10 +154,12 @@ pie_plot <- function(amp, sample_id, top) {
     x <- comp[amplicon == amp & scope_id == sample_id, .(reads = sum(reads)), by = "taxon"]
     shiny::validate(shiny::need(nrow(x) > 0,
                         paste(amp, sample_id, "is not in composition.csv")))
+    # sort before truncating: the grouped sum above comes back in taxon-name order, so cutting
+    # first would keep the alphabetically first taxa instead of the most abundant ones
+    setorder(x, -reads)
     if (nrow(x) > top) {
         x <- rbindlist(list(x[seq_len(top)], x[, .(taxon = "other", reads = sum(reads))]))
     }
-    setorder(x, -reads)
     ramp <- comp[amplicon == amp, .(reads = sum(reads)), by = "taxon"]
     setorder(ramp, -reads)
     colour <- setNames(colorRampPalette(RColorBrewer::brewer.pal(8, "Set2"))(nrow(ramp)), ramp$taxon)
@@ -207,6 +209,13 @@ ps_real <- local({
                                           " ORDER BY sampling_date, sample_id"), list(amp)))
             rownames(s) <- s$sample_id
             s$arm <- farm_arm(s$farming_practices)
+            # only libraries present in the feature table: a name in samples but absent from the
+            # tsv would become an all-NA column and fail the figures downstream with an obscure error
+            libs <- intersect(rownames(s), colnames(otu))
+            shiny::validate(shiny::need(length(libs) > 0,
+                            paste("None of the", nrow(s), "published", amp,
+                                  "libraries are in the empress feature table - the two disagree")))
+            s <- s[libs, ]
             cache[[amp]] <<- phyloseq::merge_phyloseq(
                 phyloseq::otu_table(otu[keep, rownames(s), drop = FALSE], taxa_are_rows = TRUE),
                 phyloseq::tax_table(tax[keep, , drop = FALSE]),
@@ -308,7 +317,7 @@ alpha_plot <- function(amp, metric) {
 # failed. pipeline/00_overview.R draws the same figures once, for the manuscript and its figure
 # audit; these rebuild them here from the published tables rather than from those PNGs, so the
 # reader can put one amplicon, one arm or one sampling date in the picture and still be reading
-# numbers off the same run. The two stay in step through pipeline/out/dashboard.sqlite, which is
+# numbers off the same run. The two stay in step through pipeline/out/database.db, which is
 # why a rerun of Rscript pipeline/run.R is all this tab ever needs.
 #
 # Two colour rules carry over from pipeline/plots_theme.R: the farming arms keep the blue and
@@ -1447,7 +1456,7 @@ tx_species_plot <- function(amp = "ITS", n = TX_SPECIES_N) {
     sp[is.na(family) | !nzchar(family), family := "family not classified"]
     sp[, unresolved := fifelse(assigned_to != "species", " (genus at best)", "")]
     top <- head(sp[order(-total_reads)], n)
-    nres <- sum(sp$assigned_to == "species")
+    nres <- sum(sp$assigned_to == "species", na.rm = TRUE)
     ggplot(top, aes(reorder(taxon, total_reads), total_reads / 1000, fill = family)) +
         geom_col() + coord_flip() +
         taxon_fill("Set2", keys = 3, other = NULL) +
@@ -1755,6 +1764,10 @@ da_indicator_note <- function(amp = "ITS") {
             if (is.na(floor_p)) "n/a" else round(floor_p, 3))
 }
 
+#' Distinct genera an arm keeps, as a plain integer: an empty lookup would make the whole
+#' sprintf() return character(0) and kill the figure over a missing subtitle number.
+arm_count <- function(narm, arm) { v <- narm[indicator_arm == arm, g]; if (length(v)) v else 0L }
+
 #' Genera faithful to one farming arm: indicators_top_*.png. IndVal.g is high only when a genus is
 #' both comparatively abundant in an arm and found in most of that arm's units, which is a different
 #' claim from a fold change and survives when no fold change clears the multiple-testing threshold.
@@ -1787,8 +1800,8 @@ da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
         labs(x = "IndVal.g (0 to 1: abundant in the arm and faithful to it)", y = NULL, fill = NULL,
              title = sprintf("Genera faithful to one farming arm - %s", amp),
              subtitle = sprintf("up to %d genera per arm in each panel; this run keeps %d conventional and %d regenerative at p < %s in total, some under both schemes",
-                                top_arm, narm[indicator_arm == "conventional", g],
-                                narm[indicator_arm == "regenerative", g],
+                                top_arm, arm_count(narm, "conventional"),
+                                arm_count(narm, "regenerative"),
                                 format(DA_ALPHA, trim = TRUE)),
              caption = sprintf("p from %s permutations, so no genus can reach below %s",
                                fmt_int(np), if (is.na(floor_p)) "n/a" else round(floor_p, 3))) +

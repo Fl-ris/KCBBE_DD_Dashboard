@@ -11,7 +11,7 @@ kcbbedashboard::run_dashboard()
 ## Where the numbers come from
 
 Everything here is read from the published output of the analysis pipeline in
-[KCBBE_Datadashboard](https://github.com/Fl-ris/KCBBE_Datadashboard): `pipeline/out/dashboard.sqlite`
+[KCBBE_Datadashboard](https://github.com/Fl-ris/KCBBE_Datadashboard): `pipeline/out/database.db`
 (plus `pipeline/plots/composition/composition.csv` and `pipeline/empress/out/` for the Sankey flows
 and the phylogenetic figures). The dashboard never recomputes a model; a rerun of
 `Rscript pipeline/run.R` in that checkout is all this app ever needs.
