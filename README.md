@@ -30,6 +30,8 @@ amplicons, empty states included) to check the two have not drifted apart.
 | Statistics / Species overview | `sankey_plot()`, `pie_plot()` | `pipeline/composition.R`, `empress/sankey.py` |
 | Statistics / Taxonomy | `tx_stack_plot()`, `tx_heat_plot()`, `tx_prev_plot()`, `tx_richness_plot()`, `tx_species_plot()`, `tx_resolution_plot()` | `pipeline/30_taxonomy.R` |
 | Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_armmeans_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()` | `pipeline/40_da.R` |
+| Correlations | `cor_heat()`, `cor_part_plot()` | `pipeline/20_beta.R`, `pipeline/50_analysis.R` |
+| Functional analysis | `fa_stack_plot()`, `fa_sample_plot()`, `fa_group_box_plot()`, `fa_coverage_plot()`, `fa_cov_table()` | `pipeline/faprotax.R` |
 
 ## Finding the data
 
@@ -41,6 +43,11 @@ Sys.setenv(KCBBE_DIR = "~/Documenten/Git/KCBBE_Datadashboard")
 
 Without either, the app stops with a message naming the table it looked for rather than showing an
 empty tab.
+
+The Functional analysis tab reads two CSVs (`pipeline/out/faprotax_groups.csv` and
+`faprotax_coverage.csv`) that `pipeline/faprotax.R` writes when run; it is not part of
+`pipeline/run.R`. Run `Rscript pipeline/faprotax.R` once in the pipeline checkout - until then the
+tab says so instead of drawing figures. FAPROTAX 1.2.12 is used unmodified (Louca & Parfrey).
 
 ## Reading a figure
 

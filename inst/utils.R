@@ -86,18 +86,20 @@ sql <- function(stmt, params = NULL) {
     as.data.table(dbGetQuery(db_con(), stmt, params = params))
 }
 
-#' The libraries of an amplicon and farming arm ("" = both arms).
-tax_rows <- function(amp, arm = "") {
-    where <- "amplicon = ?"; params <- list(amp)
-    if (nzchar(arm)) {
-        where <- paste(where, "AND farming_practices = ?"); params <- c(params, arm)
-    }
-    sql(sprintf("SELECT sample_id FROM samples WHERE %s ORDER BY sampling_date, sample_id",
-                where), params)
-}
-
 #' A farming arm as a factor, the 2024 baseline named as what it is.
 farm_arm <- function(x) factor(fifelse(nzchar(x), x, "2024 baseline"), levels = FARM_LEVELS)
+
+#' Every published library with its arm: the catalogue the landing tab's pickers draw from, and
+#' the shape the cohort they return has (the filters below keep on amplicon x sample_id, because
+#' one library id is one plot core read on both amplicons).
+all_libs <- function() {
+    d <- sql("SELECT amplicon, sample_id, farming_practices, sampling_date FROM samples")
+    d[, arm := farm_arm(farming_practices)]
+    d[order(amplicon, sampling_date, sample_id)]
+}
+
+#' The cohort keys as one string per library, for the row filters below.
+cohort_key <- function(cohort) paste(cohort$amplicon, cohort$sample_id)
 
 #' Kingdom to genus flows of the reads of a set of libraries, as pipeline/empress/sankey.py draws
 #' them: the top `top` taxa of the deepest rank, each drawn along the ranks its lineage reaches.
@@ -254,9 +256,12 @@ tree_plot <- function(amp, top = TREE_TOP) {
 
 #' Every library as one bar of its published phylum composition - glomming 22,000 ASVs inside
 #' phyloseq costs ten seconds a draw, summing the published table does not.
-bar_plot <- function(amp) {
+bar_plot <- function(amp, cohort = NULL) {
     x <- sql(paste0("SELECT scope_id AS sample_id, taxon, reads FROM taxa_abundance",
                     " WHERE amplicon = ? AND scope = 'sample' AND rank = 'phylum'"), list(amp))
+    # the query is amplicon-scoped already, so the id alone is the right key here
+    if (!is.null(cohort) && nrow(cohort))
+        x <- x[sample_id %in% cohort$sample_id]
     big <- x[, .(reads = sum(reads)), by = "taxon"][order(-reads)][seq_len(BAR_TOP)]$taxon
     x[, taxon := fifelse(taxon %in% big, taxon, "other")]
     x <- x[, .(reads = sum(reads)), by = .(sample_id, taxon)]
@@ -281,11 +286,13 @@ bar_plot <- function(amp) {
 
 #' The libraries in the pipeline's own ordination: beta_ordination under the primary distance of
 #' the amplicon, so the axes are the ones the 20_beta figures use, not a fresh PCoA.
-ord_plot <- function(amp) {
+ord_plot <- function(amp, cohort = NULL) {
     o <- sql(paste0("SELECT o.sample_id, o.pc1, o.pc2, s.farming_practices, s.sampling_date,",
                     " s.primary_distance FROM samples s JOIN beta_ordination o",
                     " ON o.amplicon = s.amplicon AND o.sample_id = s.sample_id",
                     "   AND o.distance = s.primary_distance WHERE s.amplicon = ?"), list(amp))
+    if (!is.null(cohort) && nrow(cohort))
+        o <- o[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(o) > 0, paste("No published ordination for", amp)))
     var <- sql(paste0("SELECT axis, var_explained FROM beta_axes WHERE amplicon = ? AND axis <= 2",
                       " AND distance = (SELECT primary_distance FROM samples WHERE amplicon = ? LIMIT 1)"),
@@ -302,8 +309,17 @@ ord_plot <- function(amp) {
 #' The most abundant ASVs over the libraries, in date order with the arm in the column label, so
 #' which ASVs carry which library is readable. ASV names are left off: 250 hashes nobody can read.
 #' Glomming to genus first is not an option here, that alone costs ten seconds.
-heat_plot <- function(amp, top = HEAT_TOP) {
+heat_plot <- function(amp, top = HEAT_TOP, cohort = NULL) {
     p <- ps_real(amp)
+    # the query is amplicon-scoped already, so the id alone is the right key here; the logical
+    # vector is built first because subset_samples evaluates its argument in the data's scope
+    if (!is.null(cohort) && nrow(cohort)) {
+        keep <- phyloseq::sample_names(p) %in% cohort$sample_id
+        p <- do.call(phyloseq::subset_samples, list(p, keep))
+    }
+    # the heatmap places samples by distance; one sample has no distance to anything
+    shiny::validate(shiny::need(phyloseq::nsamples(p) > 1,
+        "The heatmap needs at least two libraries - the current selection has fewer."))
     p <- phyloseq::prune_taxa(head(names(sort(phyloseq::taxa_sums(p), TRUE)), top), p)
     phyloseq::plot_heatmap(p, sample.label = "arm", sample.order = phyloseq::sample_names(p),
                            title = sprintf("%s: %d most abundant ASVs", amp, top)) +
@@ -312,11 +328,13 @@ heat_plot <- function(amp, top = HEAT_TOP) {
 }
 
 #' One published alpha metric, one point per library, one box per sampling date and arm.
-alpha_plot <- function(amp, metric) {
+alpha_plot <- function(amp, metric, cohort = NULL) {
     label <- if (metric %in% names(ALPHA_METRICS)) metric else names(ALPHA_METRICS)[1]
-    s <- sql(sprintf(paste0("SELECT sampling_date, farming_practices, %s AS value",
+    s <- sql(sprintf(paste0("SELECT sample_id, sampling_date, farming_practices, %s AS value",
                             " FROM samples WHERE amplicon = ?"), unname(ALPHA_METRICS[label])),
              list(amp))
+    if (!is.null(cohort) && nrow(cohort))
+        s <- s[sample_id %in% cohort$sample_id]
     s <- s[!is.na(value)]
     shiny::validate(shiny::need(nrow(s) > 0,
                         sprintf("%s publishes no %s", amp, label)))
@@ -399,21 +417,16 @@ dt_widths <- function(w, right = integer()) {
 
 #' The libraries the QC tab draws, straight out of the published samples table.
 #'
-#' amp "both" keeps both amplicons, arm "" keeps both arms together with the 2024 baseline (which
-#' the table stores as an empty farming_practices), dates "" or empty keeps every sampling date.
-#' Hiding what step 10 called a failed library is a filter and not a silent default, because it is
-#' the one filter that moves every median on the page - a reader wondering why a median moved
-#' should find the switch that moved it.
-qc_rows <- function(amp = "both", arm = "", dates = "", keep_failed = TRUE) {
+#' amp "both" keeps both amplicons, cohort (the landing tab's libraries) keeps those and nothing
+#' else, dates "" or empty keeps every sampling date. Hiding what step 10 called a failed library
+#' is a filter and not a silent default, because it is the one filter that moves every median on
+#' the page - a reader wondering why a median moved should find the switch that moved it.
+qc_rows <- function(amp = "both", cohort = NULL, dates = "", keep_failed = TRUE) {
     where <- "1 = 1"
     params <- list()
     if (!identical(amp, "both")) {
         where <- paste(where, "AND amplicon = ?")
         params <- c(params, list(amp))
-    }
-    if (length(arm) == 1L && nzchar(arm)) {
-        where <- paste(where, "AND farming_practices = ?")
-        params <- c(params, list(if (identical(arm, "2024 baseline")) "" else arm))
     }
     dates <- setdiff(as.character(dates), "")
     if (length(dates)) {
@@ -429,6 +442,8 @@ qc_rows <- function(amp = "both", arm = "", dates = "", keep_failed = TRUE) {
                             " FROM samples WHERE %s ORDER BY sampling_date, sample_id, amplicon"),
                      where),
              if (length(params)) params else NULL)
+    if (!is.null(cohort) && nrow(cohort))
+        x <- x[paste(amplicon, sample_id) %in% cohort_key(cohort)]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
     x[, arm := farm_arm(farming_practices)]
     x[, failed := as.integer(excluded_as_outlier)]
@@ -924,7 +939,7 @@ alpha_scale <- function(var, aesthetic = "fill", lv = character(), ...) {
 #' grouping variables and the date filter work on. Metrics a library does not publish drop their
 #' row, which is how the two libraries step 10 excluded and the ITS Faith's PD (never computed)
 #' leave the figures without anybody having to name them.
-alpha_rows <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = "") {
+alpha_rows <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = "", cohort = NULL) {
     cols <- alpha_cols(metrics)
     shiny::validate(shiny::need(length(cols) > 0, "Pick at least one diversity metric."))
     where <- "amplicon = ?"
@@ -938,6 +953,8 @@ alpha_rows <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = "")
     x <- sql(sprintf(paste0("SELECT sample_id, sampling_date, year, farming_practices, covered_crop,",
                             " block, %s FROM samples WHERE %s ORDER BY sampling_date, sample_id"),
                      paste(cols, collapse = ", "), where), params)
+    if (!is.null(cohort) && nrow(cohort))
+        x <- x[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
     x[, arm := farm_arm(farming_practices)]
     # the metrics are a mix of integer and double: coerce so melt cannot silently make them all one
@@ -1082,7 +1099,7 @@ alpha_ci_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), dates = 
 #' Rarefaction curves: mean over the iterations step 10 drew, per depth and group, with one standard
 #' deviation of those iterations as the band.
 alpha_rare_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), var = "sampling_date",
-                           band = TRUE, dates = "") {
+                           band = TRUE, dates = "", cohort = NULL) {
     cols <- alpha_cols(metrics)
     shiny::validate(shiny::need(length(cols) > 0, "Pick at least one diversity metric."))
     where <- "amplicon = ? AND metric IN (%s)"
@@ -1094,8 +1111,11 @@ alpha_rare_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), var = 
                                       paste(rep("?", length(dates)), collapse = ", ")))
         params <- c(params, as.list(dates))
     }
-    r <- sql(sprintf(paste0("SELECT metric, depth, value, ", var, " AS grp, iter FROM rarefaction",
-                            " WHERE %s"), where), params)
+    r <- sql(sprintf(paste0("SELECT sample_id, metric, depth, value, ", var, " AS grp, iter",
+                            " FROM rarefaction WHERE %s"), where), params)
+    # the query is amplicon-scoped already, so the id alone is the right key here
+    if (!is.null(cohort) && nrow(cohort))
+        r <- r[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(r) > 0, "No rarefaction draws are published for this selection."))
     if (identical(var, "farming_practices")) {
         r <- r[nzchar(grp)]
@@ -1136,7 +1156,7 @@ alpha_rare_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), var = 
 
 #' Richness against Shannon, per library, faceted by covered crop: more features does not mean more
 #' evenness, and the facets give the same libraries a second angle.
-alpha_scatter_plot <- function(amp = "16S", dates = "") {
+alpha_scatter_plot <- function(amp = "16S", dates = "", cohort = NULL) {
     where <- "amplicon = ? AND shannon IS NOT NULL AND observed_features IS NOT NULL"
     params <- list(amp)
     dates <- setdiff(as.character(dates), "")
@@ -1147,6 +1167,8 @@ alpha_scatter_plot <- function(amp = "16S", dates = "") {
     }
     d <- sql(sprintf(paste0("SELECT sample_id, sampling_date, farming_practices, covered_crop,",
                             " observed_features, shannon FROM samples WHERE %s"), where), params)
+    if (!is.null(cohort) && nrow(cohort))
+        d <- d[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(d) > 0, "No library in view carries both metrics."))
     d[, arm := farm_arm(farming_practices)]
     d[, crop := fifelse(is.na(covered_crop) | !nzchar(covered_crop), "no crop (2024 baseline)",
@@ -1167,7 +1189,7 @@ alpha_scatter_plot <- function(amp = "16S", dates = "") {
 #' The one figure that puts both amplicons in one picture - deliberately not filtered by amplicon,
 #' because its whole point is the comparison. A panel per amplicon, the farming arms side by side
 #' within it, so arms are compared inside an amplicon and never across the dividing line.
-alpha_cross_plot <- function(dates = "") {
+alpha_cross_plot <- function(dates = "", cohort = NULL) {
     where <- "shannon IS NOT NULL"
     params <- list()
     dates <- setdiff(as.character(dates), "")
@@ -1176,8 +1198,11 @@ alpha_cross_plot <- function(dates = "") {
                                       paste(rep("?", length(dates)), collapse = ", ")))
         params <- c(params, as.list(dates))
     }
-    d <- sql(sprintf(paste0("SELECT amplicon, farming_practices, shannon FROM samples WHERE %s"),
+    d <- sql(sprintf(paste0("SELECT amplicon, sample_id, farming_practices, shannon",
+                            " FROM samples WHERE %s"),
                      where), if (length(params)) params else NULL)
+    if (!is.null(cohort) && nrow(cohort))
+        d <- d[paste(amplicon, sample_id) %in% cohort_key(cohort)]
     shiny::validate(shiny::need(nrow(d) > 0, "No libraries carry a Shannon value in this selection."))
     d[, arm := farm_arm(farming_practices)]
     ggplot(d, aes(arm, shannon, fill = arm)) +
@@ -1310,17 +1335,16 @@ tx_top_cover <- function(d) {
 #' The order is the field's: sampling date, then arm, then library id. The figures draw it reversed
 #' so the first libraries land on the left, which is what the pipeline's PNGs do and what makes the
 #' two sets comparable tile for tile.
-tx_samples <- function(amp = "16S", arm = "", dates = "") {
+tx_samples <- function(amp = "16S", cohort = NULL, dates = "") {
     where <- "amplicon = ?"; params <- list(amp)
-    if (length(arm) == 1L && nzchar(arm)) {
-        where <- paste(where, "AND farming_practices = ?")
-        params <- c(params, if (identical(arm, "2024 baseline")) "" else arm)
-    }
     w <- sql_dates(where, params, dates)
     x <- sql(sprintf(paste0("SELECT sample_id, sampling_date, year, farming_practices,",
                             " covered_crop, block, n_genera_observed, top_genus, top_genus_pct",
                             " FROM samples WHERE %s ORDER BY sampling_date, farming_practices,",
                             " sample_id"), w$where), w$params)
+    # the query is amplicon-scoped already, so the id alone is the right key here
+    if (!is.null(cohort) && nrow(cohort))
+        x <- x[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
     x[, arm := factor(as.character(farm_arm(farming_practices)), levels = FARM_LEVELS)]
     x[is.na(covered_crop) | !nzchar(covered_crop), covered_crop := "no crop (2024 baseline)"]
@@ -1330,7 +1354,7 @@ tx_samples <- function(amp = "16S", arm = "", dates = "") {
 #' The rows behind a composition figure: the published abundance table lumped to the top taxa, with
 #' the library metadata (scope "sample") or the group label (a pooled scope) joined on, plus the
 #' coverage sentence for the line under the figure.
-tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "",
+tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = NULL, dates = "",
                           scope = "sample") {
     shiny::validate(shiny::need(rank %in% TX_RANKS,
                                 sprintf("%s is not published as a composition rank.", rank)))
@@ -1339,7 +1363,7 @@ tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", 
     shiny::validate(shiny::need(nrow(a) > 0,
                                 sprintf("%s publishes no %s abundance table.", amp, rank)))
     if (identical(scope, "sample")) {
-        sm <- tx_samples(amp, arm, dates)
+        sm <- tx_samples(amp, cohort, dates)
         a[, sample_id := scope_id]
         a <- a[sample_id %in% sm$sample_id]
         shiny::validate(shiny::need(nrow(a) > 0, "No library in view has a published composition."))
@@ -1362,8 +1386,8 @@ tx_named <- function(d) uniqueN(d[taxon != "other"]$taxon)
 
 #' Composition per library as stacked bars, one strip per farming arm: the figure that carries
 #' stack_genus_per_sample_16S.png and its four siblings (rank and top-N are inputs here).
-tx_stack_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "") {
-    g <- tx_stack_data(amp, rank, top, arm, dates)
+tx_stack_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = NULL, dates = "") {
+    g <- tx_stack_data(amp, rank, top, cohort, dates)
     d <- g$d
     ggplot(d, aes(sample_id, pct, fill = taxon)) +
         geom_col(width = 0.9, colour = NA) +
@@ -1381,8 +1405,8 @@ tx_stack_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", 
 #' The line under the per-library figure: how much of the selection the named taxa carry, and the
 #' one thing a reader has to know about a filtered composition figure - the taxa that keep their
 #' name are picked over what is in view, so changing the filter can recolour a band.
-tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", dates = "") {
-    g <- tx_stack_data(amp, rank, top, arm, dates)
+tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = NULL, dates = "") {
+    g <- tx_stack_data(amp, rank, top, cohort, dates)
     d <- g$d
     paste(sprintf("Stacks of %d libraries at %s level: %s. ", uniqueN(d$sample_id), rank, g$cover),
           "The taxa that keep their name are the most abundant of the libraries in view, so a wider",
@@ -1396,8 +1420,8 @@ tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, arm = "", 
 
 #' The top genera over the libraries as a heatmap: heatmap_top30_*.png, with the number of rows and
 #' the libraries in view as inputs.
-tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, arm = "", dates = "") {
-    sm <- tx_samples(amp, arm, dates)
+tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, cohort = NULL, dates = "") {
+    sm <- tx_samples(amp, cohort, dates)
     tx <- sql(paste0("SELECT taxon, total_reads FROM taxa WHERE amplicon = ? AND rank = ?"),
               list(amp, rank))
     tops <- head(tx[order(-total_reads)], top)
@@ -1446,8 +1470,8 @@ tx_prev_plot <- function(amp = "16S", rank = "genus", label = TX_LABEL_N) {
 
 #' Genus richness per library by arm and date: genus_richness_*.png. Counted before rarefaction,
 #' which is the caveat the figure has to carry.
-tx_richness_plot <- function(amp = "16S", dates = "") {
-    d <- tx_samples(amp, "", dates)
+tx_richness_plot <- function(amp = "16S", dates = "", cohort = NULL) {
+    d <- tx_samples(amp, cohort, dates)
     d <- d[!is.na(n_genera_observed)]
     shiny::validate(shiny::need(nrow(d) > 0,
                                 sprintf("%s publishes no genus richness for these libraries.", amp)))

@@ -2,6 +2,14 @@ library(shiny)
 library(bslib)
 library(plotly)
 
+# The landing tab's UI lives in selection.R, but ui.R is evaluated before any other file of the
+# app is sourced (the note below), so it is read here - the same way server.R reads utils.R.
+{
+  sel_file <- system.file("selection.R", package = "kcbbedashboard")
+  sel_file <- if (nzchar(sel_file)) sel_file else "selection.R"
+  if (!exists("selection_ui")) source(sel_file, local = FALSE)
+}
+
 
 # ---- The two blocks every figure on this dashboard is built from ---------------------------
 # ui.R is read before server.R loads inst/utils.R, so anything the interface needs is defined
@@ -78,6 +86,10 @@ ui <- page_fluid(
     "))),
     headerPanel("Dubbele Dijk Datadashboard"),
     navset_tab(
+        # The landing tab: the one library selection every other tab reads (inst/selection.R).
+        nav_panel("Choose libraries",
+                  selection_ui("sel")),
+
         nav_panel(
             "QC",
 
@@ -94,9 +106,6 @@ ui <- page_fluid(
                                                              c("both amplicons" = "both",
                                                                "16S (bacteria)" = "16S",
                                                                "ITS (fungi)" = "ITS")),
-                                                 selectInput("qc_arm", "Farming practice:",
-                                                             c("both arms" = "", "conventional",
-                                                               "regenerative", "2024 baseline")),
                                                  # the empty value is what qc_rows() reads as "no date filter";
                                                  # server.R fills the list from the table, per marker
                                                  selectInput("qc_date", "Sampling date:",
@@ -317,8 +326,6 @@ ui <- page_fluid(
                         fig_row(list(
                             selectInput("tsk_amp", "Amplicon:",
                                         c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("tsk_arm", "Farming practice:",
-                                        c("both arms" = "", "conventional", "regenerative")),
                             sliderInput("tsk_top", "Top taxa:", 5, 60, 25, step = 5)
                         ), fig_card("Taxonomy flows, % of the reads of the selection", "tax_sankey",
                                     "720px", kind = "plotly")),
@@ -336,21 +343,16 @@ ui <- page_fluid(
 
                         # The dashboard's copy of pipeline/30_taxonomy.R. The pipeline draws one PNG
                         # per amplicon and rank; every card here carries its own rank, its own number
-                        # of named taxa and, where it applies, its own arm and date - so a reader can
-                        # put the composition of the regenerative arm next to the heatmap of the same
-                        # libraries without hunting for a menu at the top of the tab. Not every card
-                        # can be filtered: the pooled, prevalence and resolution tables are published
-                        # once per amplicon, and their rails say so, because a filter that moves
-                        # nothing is worse than no filter.
+                        # of named taxa and its own date, on top of the library selection from the
+                        # Choose libraries tab. Not every card can be filtered: the pooled, prevalence
+                        # and resolution tables are published once per amplicon, and their rails say
+                        # so, because a filter that moves nothing is worse than no filter.
                         fig_row(list(
                             selectInput("txst_amp", "Amplicon:",
                                         c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txst_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum")),
                             sliderInput("txst_top", "Taxa kept by name:", 5, 40, 12, step = 1),
-                            selectInput("txst_arm", "Farming practice:",
-                                        c("both arms" = "", "conventional", "regenerative",
-                                          "2024 baseline")),
                             selectInput("txst_date", "Sampling date:", c("all dates" = ""))
                         ), fig_card("Composition per library", "tx_stack", "900px",
                                     footer = uiOutput("tx_stack_note"))),
@@ -361,9 +363,6 @@ ui <- page_fluid(
                             selectInput("txhe_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum")),
                             sliderInput("txhe_top", "Taxa as rows:", 5, 50, 30, step = 5),
-                            selectInput("txhe_arm", "Farming practice:",
-                                        c("both arms" = "", "conventional", "regenerative",
-                                          "2024 baseline")),
                             selectInput("txhe_date", "Sampling date:", c("all dates" = ""))
                         ), fig_card("The most abundant taxa over the libraries", "tx_heat", "820px",
                                     footer = p(class = "small text-muted",
@@ -565,12 +564,10 @@ ui <- page_fluid(
             fig_row(list(
                 selectInput("fams_norm", "Shares of:",
                             c("labelled reads" = "labelled", "all filtered reads" = "filtered")),
-                sliderInput("fams_top", "Groups drawn as themselves:", 5, 20, 10),
-                # choices filled by the server from the published table, arm- and date-labelled
-                selectInput("fams_ids", "Libraries:", choices = NULL, multiple = TRUE)
+                sliderInput("fams_top", "Groups drawn as themselves:", 5, 20, 10)
             ), fig_card("Functional groups per library", "fa_samples", "560px",
                         footer = p(class = "small text-muted",
-                        "One stacked bar per library, faceted by arm and kept in field order. With nothing selected all 48 libraries are drawn."))),
+                        "One stacked bar per library of the selection on the Choose libraries tab, faceted by arm and kept in field order."))),
 
             fig_row(list(
                 # choices filled by the server: the most abundant groups, top five preselected
