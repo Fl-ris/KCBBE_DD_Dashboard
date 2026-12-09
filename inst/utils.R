@@ -62,14 +62,28 @@ pipe_root <- local({
 })
 
 #' One query against the published tables.
+# The connection is kept for the session and re-opened whenever the database file is replaced
+# (the pipeline rewrites it), so a running app never reads a stale copy. Opening one per query
+# was measured as cheap at this size; sharing it just removes the repeated open/close.
+db_con <- local({
+    con <- NULL; stamp <- NULL
+    function() {
+        f <- file.path(pipe_root(), "pipeline", "out", "database.db")
+        st <- file.info(f)$mtime
+        if (is.null(con) || !identical(st, stamp)) {
+            if (!is.null(con)) try(DBI::dbDisconnect(con), silent = TRUE)
+            con <<- dbConnect(RSQLite::SQLite(), f)
+            stamp <<- st
+        }
+        con
+    }
+})
+
 sql <- function(stmt, params = NULL) {
     # an empty bind list is not the same as no bind list to RSQLite, and the date filters below
     # hand over an empty one whenever nothing was picked
     if (!length(params)) params <- NULL
-    con <- dbConnect(RSQLite::SQLite(),
-                     file.path(pipe_root(), "pipeline", "out", "database.db"))
-    on.exit(dbDisconnect(con))
-    as.data.table(dbGetQuery(con, stmt, params = params))
+    as.data.table(dbGetQuery(db_con(), stmt, params = params))
 }
 
 #' The libraries of an amplicon and farming arm ("" = both arms).
@@ -194,11 +208,15 @@ ps_real <- local({
             otu <- as.matrix(tab[, -1L])
             rownames(otu) <- copy(tab[[1L]])
             tx <- fread(f[2], sep = "\t")
-            lin <- strsplit(as.character(tx$Taxon), ";")
-            tax <- do.call(rbind, lapply(lin, function(v)
-                vapply(seq_along(TAXONOMY_RANKS),
-                       function(i) if (i <= length(v)) sub("^[a-z]__", "", v[i]) else "",
-                       character(1))))
+            # tstrsplit fills the short rows in one C-level split, so the rank columns come out
+            # of one vectorised sub() per column instead of a per-ASV lapply/vapply loop (which
+            # cost about a second on the 22k-ASV 16S table)
+            sp <- data.table::tstrsplit(as.character(tx$Taxon), ";", fixed = TRUE, fill = "")
+            sp <- lapply(sp[seq_len(min(length(sp), length(TAXONOMY_RANKS)))],
+                         function(v) sub("^[a-z]__", "", v))
+            if (length(sp) < length(TAXONOMY_RANKS))
+                sp <- c(sp, rep(list(""), length(TAXONOMY_RANKS) - length(sp)))
+            tax <- do.call(cbind, sp)
             rownames(tax) <- as.character(tx[[1L]])
             colnames(tax) <- TAXONOMY_RANKS
             tree <- ape::read.tree(f[3])
@@ -669,7 +687,9 @@ qc_flags <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 #' came out, what share that is, how many ASVs survived, and what the step did - and leaves the
 #' settings in the published table for anyone who wants them.
 step_log <- function(amp = "both") {
-    where <- "step <> '11_ancombc'"
+    # steps 11 and up are analyses and reports, not sequencing steps: 11_ancombc2, 13_qc and
+    # 14_results have their own tables (da_qiime, qc_samples, results_summary)
+    where <- "step < '11'"
     params <- list()
     if (!identical(amp, "both")) {
         where <- paste(where, "AND amplicon = ?")
@@ -1824,11 +1844,11 @@ da_table <- function(amp = "ITS", unit = "unit") {
 #' index note gives, read from da_compare_farming so the two cannot drift apart.
 da_methods_note <- function(amp = "ITS") {
     c <- sql(paste0("SELECT deseq2_unit_significant, deseq2_sample_significant,",
-                    " ancombc_v1_significant, ancombc2_significant, n_methods_significant",
+                    " ancombc2_significant, n_methods_significant",
                     " FROM da_compare_farming WHERE amplicon = ?"), list(amp))
     if (!nrow(c)) return("")
     meth <- c(deseq2_unit = "DESeq2 on plot x date units", deseq2_sample = "DESeq2 on libraries",
-              ancombc_v1 = "ANCOM-BC v1", ancombc2 = "ANCOM-BC2")
+              ancombc2 = "ANCOM-BC2")
     sigc <- paste0(names(meth), "_significant")
     ran <- !vapply(sigc, function(k) all(is.na(c[[k]])), TRUE)   # all NA: the method has no column here
     cnt <- vapply(sigc, function(k) sum(c[[k]], na.rm = TRUE), 0L)
@@ -1841,7 +1861,368 @@ da_methods_note <- function(amp = "ITS") {
                                  " has no column here because that run never finished - see run_info.") else "",
            " A genus only one method sees stays a hypothesis, not a result. ANCOM-BC2 fits one model",
            " per genus with a plot random intercept, so it has 22 units and no pseudoreplication, and",
-           " DESeq2 on plot x date units matches that counting while DESeq2 on libraries and ANCOM-BC",
-           " v1 do not; where two methods disagree, the one that matches the randomisation is the one",
-           " to believe.")
+           " DESeq2 on plot x date units matches that counting while DESeq2 on libraries does not;",
+           " where two methods disagree, the one that matches the randomisation is the one to believe.")
+}
+
+# ---- Correlations: PERMANOVA / PERMDISP and variance partitioning -----------------------------
+# Two published tables carry this tab, and neither model is recomputed here: beta_tests holds the
+# PERMANOVA and PERMDISP of every grouping variable at every distance (pipeline/20_beta.R), and
+# beta_partition the adjusted R2 of each design term in a redundancy analysis on the plot x date
+# units, permuted within block or within date (pipeline/50_analysis.R).
+
+COR_VARS <- c(farming_practices = "farming practice", covered_crop = "covered crop",
+              sampling_date = "sampling date")
+COR_DISTS <- c(bray_curtis = "Bray-Curtis", jaccard = "Jaccard",
+               weighted_unifrac = "weighted UniFrac", unweighted_unifrac = "unweighted UniFrac")
+COR_TERMS <- c(sampling_date = "sampling date", block = "block",
+               farming_practices = "farming practice", covered_crop = "covered crop",
+               log_depth = "log read depth", a260_230_min = "A260/230 (min)")
+COR_MODELS <- c(core = "core (date + block + practice)", no_block = "without block",
+                with_crop = "with covered crop", with_technical = "with technical covariates")
+COR_SCHEMES <- c(within_block = "within block", within_date = "within sampling date")
+
+# The pipeline's RdYlGn reading of a p-value - red is a low p, green a high one - as an explicit
+# scale: the plotly bundle this dashboard ships has no named "RdYlGn", and an unknown name
+# silently falls back to a ramp that reads the opposite of the intended one.
+COR_P_SCALE <- list(c(0, "#a50026"), c(0.1, "#d73027"), c(0.2, "#fc8d59"), c(0.3, "#fee08b"),
+                    c(0.4, "#e6f598"), c(0.5, "#ffffbf"), c(0.6, "#d9ef8b"), c(0.7, "#a6d96a"),
+                    c(0.8, "#66bd63"), c(0.9, "#1a9850"), c(1, "#006837"))
+
+#' The PERMANOVA / PERMDISP rows of one amplicon, as pipeline/20_beta.R published them.
+cor_tests <- function(amp = "16S") {
+    d <- sql("SELECT * FROM beta_tests WHERE amplicon = ?", list(amp))
+    shiny::validate(shiny::need(nrow(d) > 0,
+                                sprintf("%s: no PERMANOVA test is published.", amp)))
+    d
+}
+
+#' PERMANOVA or PERMDISP p of every grouping variable at every distance as one interactive heatmap.
+#' The grid is complete on purpose: a distance an amplicon was never run under (ITS has no UniFrac)
+#' stays an empty cell labelled "not tested" rather than a row that silently disappears.
+cor_heat <- function(amp = "16S", test = "PERMANOVA") {
+    d <- cor_tests(amp)
+    stat <- if (identical(test, "PERMDISP")) "permdisp" else "permanova"
+    d2 <- d[, c("variable", "distance",
+                if (identical(stat, "permanova")) c("permanova_p", "permanova_pseudo_F")
+                else c("permdisp_p", "permdisp_F"),
+                "n_samples", "caveat"), with = FALSE]
+    setnames(d2, c("var", "dist", "p", "F", "n", "caveat"))
+    # the matrix rows follow the y axis (reversed distances), the columns the x axis (variables)
+    m <- matrix(NA_real_, nrow = length(COR_DISTS), ncol = length(COR_VARS),
+                dimnames = list(rev(unname(COR_DISTS)), unname(COR_VARS)))
+    hover <- matrix("", nrow = length(COR_DISTS), ncol = length(COR_VARS),
+                    dimnames = dimnames(m))
+    for (i in seq_len(nrow(d2))) {
+        # m carries display labels as its dimnames, so the keys of the row are mapped through
+        m[COR_DISTS[d2$dist[i]], COR_VARS[d2$var[i]]] <- d2$p[i]
+        hover[COR_DISTS[d2$dist[i]], COR_VARS[d2$var[i]]] <- sprintf(
+            "%s at %s\np = %.3f (F = %.2f, n = %d libraries in %d groups)\n%s",
+            test, COR_DISTS[d2$dist[i]], d2$p[i], d2$F[i], d2$n[i],
+            d$n_groups[i], d2$caveat[i])
+    }
+    plot_ly() |>
+        add_trace(type = "heatmap", x = colnames(m), y = rownames(m), z = m,
+                  zmin = 0, zmax = 1, colorscale = COR_P_SCALE,
+                  colorbar = list(title = list(text = paste0(test, " p"))),
+                  hoverinfo = "text", text = hover) |>
+        add_trace(type = "scatter", mode = "text",
+                  x = rep(colnames(m), nrow(m)), y = rep(rownames(m), each = ncol(m)),
+                  text = as.vector(t(ifelse(is.na(m), "not tested", sprintf("%.3f", m)))),
+                  # dark text on the light half of the scale, white on the dark red half
+                  textfont = list(size = 12,
+                                  color = ifelse(!is.na(m) & m < 0.35, "#ffffff", "#212529")),
+                  hoverinfo = "skip") |>
+        layout(xaxis = list(side = "bottom", title = NULL), yaxis = list(title = NULL),
+               title = list(x = 0.5,
+                            text = sprintf("%s - %s: does the factor shift the community?",
+                                           test, amp)))
+}
+
+#' The unique-effect rows of one partition model under one permutation scheme.
+cor_part_rows <- function(amp = "16S", model = "core", scheme = "within_block") {
+    # the model and scheme go into the SQL: a bare `model` inside a data.table filter would
+    # resolve to the table's own column and compare it with itself, keeping every row
+    d <- sql("SELECT * FROM beta_partition WHERE amplicon = ? AND unit = 'unit'
+               AND model = ? AND permutation_scheme = ?", list(amp, model, scheme))
+    shiny::validate(shiny::need(nrow(d) > 0,
+        sprintf("%s: the %s model publishes no partition rows under %s permutations.",
+                amp, model, scheme)))
+    d
+}
+
+#' One bar per factor: the share of the community (adjusted R2) it explains beyond the other terms
+#' of the model, with its permutation p on the bar and F and n on hover.
+cor_part_plot <- function(amp = "16S", model = "core", scheme = "within_block") {
+    d <- cor_part_rows(amp, model, scheme)
+    tot <- d[kind == "total"]
+    t <- d[kind == "unique" & term != "(model)"]
+    shiny::validate(shiny::need(nrow(t) > 0,
+        sprintf("%s: the %s model has no term rows under %s permutations.", amp, model, scheme)))
+    # levels run left to right, so the largest share of the community sits at the left
+    t[, lab := factor(COR_TERMS[term], levels = COR_TERMS[term][rev(order(r2_adj))])]
+    # plain vectors, never ~formulas: a formula left in a trace cannot be JSON-serialised and
+    # takes the whole shiny session down with it, which is how the rest of the app went blank
+    plot_ly() |>
+        add_trace(type = "bar", x = t$lab, y = t$r2_adj, width = 0.6, showlegend = FALSE,
+                  marker = list(color = "#8a9199"),
+                  hovertext = sprintf(paste0(
+                      "%s explains %.3f of the community beyond the other terms",
+                      "\npermutation p = %.3f (F = %.2f, n = %d units)"),
+                      t$lab, t$r2_adj, t$p_value, t$f_value, t$n_units),
+                  hoverinfo = "text") |>
+        add_trace(type = "scatter", mode = "text",
+                  x = t$lab,
+                  y = ifelse(t$r2_adj >= 0, t$r2_adj + 0.002, t$r2_adj - 0.004),
+                  text = sprintf("p %.3f", t$p_value), textfont = list(size = 11),
+                  hoverinfo = "skip") |>
+        layout(shapes = list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 0, y1 = 0,
+                             line = list(color = "#495057", width = 1)),
+               xaxis = list(title = NULL),
+               yaxis = list(title = "adjusted R2 beyond the other terms"),
+               title = list(x = 0.5,
+                            text = sprintf("%s - %s, permuted %s",
+                                           COR_MODELS[model], amp, COR_SCHEMES[scheme])),
+               annotations = list(list(x = 1, y = 1, xref = "paper", yref = "paper",
+                                       xanchor = 1, yanchor = 0,
+                                       text = sprintf("whole model: adjusted R2 %.3f, p %.3f, n = %d units",
+                                                      tot$r2_adj[1], tot$p_value[1], tot$n_units[1]),
+                                       showarrow = FALSE, font = list(size = 11,
+                                                                      color = "#495057"))))
+}
+
+# ---- Functional analysis tab (pipeline/faprotax.R) -------------------------------------------
+# FAPROTAX runs as a standalone script in the pipeline checkout and writes its two CSVs next to
+# database.db instead of tables inside it. This app reads them and never reruns the annotation.
+
+fa_rows <- function() {
+    f <- file.path(pipe_root(), "pipeline", "out", "faprotax_groups.csv")
+    if (!file.exists(f))
+        stop("pipeline/out/faprotax_groups.csv not found - run 'Rscript pipeline/faprotax.R' ",
+             "in the ", PIPE_REPO, " checkout first")
+    d <- fread(f)
+    d[, arm := factor(fifelse(farming_practices == "none (2024 baseline)", "2024 baseline",
+                              farming_practices), levels = FARM_LEVELS)]
+    d
+}
+
+#' The FAPROTAX groups by total labelled reads, most first.
+fa_top_groups <- function(x, n = 5) {
+    head(x[group != "other", .(s = sum(pct_labelled)), by = group][order(-s)]$group, n)
+}
+
+#' Fold every group but the `top` most abundant into "other", on the column `pct`.
+fa_lump <- function(x, top, pct) {
+    x <- copy(x)   # := below would otherwise rewrite the table every card shares
+    x[, p := get(pct)]
+    tot <- x[group != "other", .(s = sum(p)), by = group][order(-s)]$group
+    x[, group := fifelse(group %in% head(tot, top), group, "other")]
+    x[, group := factor(group, levels = c(rev(head(tot, top)), "other"))]
+    x
+}
+
+fa_y <- function(norm) if (identical(norm, "filtered")) "% of all filtered reads" else "% of labelled reads"
+
+#' Mean share of each functional group over the libraries of an arm.
+fa_stack_plot <- function(x, norm = "labelled", top = 10) {
+    shiny::validate(shiny::need(nrow(x) > 0, "No FAPROTAX table found."))
+    bar <- fa_lump(x, top, if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")[,
+           .(pct = mean(p)), by = .(arm, group)]
+    ggplot(bar, aes(arm, pct, fill = group)) +
+        geom_col(width = 0.7) +
+        scale_fill_brewer(palette = "Spectral", name = NULL) +
+        labs(x = NULL, y = paste0(fa_y(norm), ", mean per arm")) +
+        qc_theme()
+}
+
+#' The same shares per library, one facet per arm, libraries in field order.
+fa_sample_plot <- function(x, ids, norm = "labelled", top = 10) {
+    shiny::validate(shiny::need(length(ids) > 0, "Pick at least one library."))
+    d <- x[sample_id %in% ids]
+    shiny::validate(shiny::need(nrow(d) > 0, "None of the chosen libraries carry FAPROTAX groups."))
+    d[, sample_id := factor(sample_id, levels = unique(d[order(sampling_date, sample_id)]$sample_id))]
+    d <- fa_lump(d, top, if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")
+    ggplot(d, aes(sample_id, p, fill = group)) +
+        geom_col(width = 0.8) +
+        facet_wrap(~ arm, scales = "free_x", nrow = 1) +
+        scale_fill_brewer(palette = "Spectral", name = NULL) +
+        labs(x = NULL, y = fa_y(norm)) +
+        qc_theme() +
+        theme(axis.text.x = element_text(angle = 90, size = 7))
+}
+
+#' Box and dots per group and arm: the published shares, drawn per library, not tested.
+fa_group_box_plot <- function(x, groups, norm = "labelled") {
+    shiny::validate(shiny::need(length(groups) > 0, "Pick at least one group."))
+    d <- x[group %in% groups]
+    shiny::validate(shiny::need(nrow(d) > 0, "None of the chosen groups are in the table."))
+    d[, p := get(if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")]
+    ggplot(d, aes(arm, p, fill = arm)) +
+        geom_boxplot(outlier.shape = NA, width = 0.55) +
+        geom_jitter(width = 0.12, size = 1, alpha = 0.5) +
+        facet_wrap(~ group, scales = "free_y") +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        labs(x = NULL, y = fa_y(norm)) +
+        qc_theme()
+}
+
+#' Per-library annotation confidence. FAPROTAX 2 places every OTU, so coverage is 100%
+#' everywhere; what varies is how much of a library's reads rest on uncertain inference: the
+#' read-weighted share whose OTU carries no function above a 0.9 best probability.
+fa_coverage_plot <- function(x) {
+    d <- unique(x, by = "sample_id")
+    d[, sample_id := factor(sample_id, levels = d[order(arm, sampling_date)]$sample_id)]
+    ggplot(d, aes(sample_id, uncertain_pct, fill = arm)) +
+        geom_col(width = 0.8) +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+        labs(x = NULL, y = "% of reads with an uncertain label (best p < 0.9)") +
+        qc_theme() +
+        theme(axis.text.x = element_text(angle = 90, size = 7))
+}
+
+#' The confidence table under that figure.
+fa_cov_table <- function(x) {
+    d <- unique(x, by = "sample_id")[, .(sample_id, arm, sampling_date,
+                                         reads_total, uncertain_pct, confidence_pct,
+                                         mean_functions)]
+    d[, `:=`(uncertain_pct = round(uncertain_pct, 1),
+             confidence_pct = round(confidence_pct, 1),
+             mean_functions = round(mean_functions, 2))]
+    d
+}
+
+# ---- PICRUSt2 subtab (dataset pipeline steps 12/12b) ------------------------------------------
+# PICRUSt2 predicts functional abundances from the 16S ASVs themselves. The predictions and the
+# nitrogen-cycle test are published by the KCBBE_Datadashboard pipeline from the dataset that
+# ran step 12/12b (config: functional_dataset - now the strat16 pilot, a 16S subset of the
+# full run); this app reads those published files and never reruns the prediction.
+
+pic_run_note <- "pipeline/out files not found - run the pipeline (snakemake -s pipeline/Snakefile) in the "
+
+pic_rows <- function() {
+    f <- file.path(pipe_root(), "pipeline", "out", "picrust2_abundance.csv")
+    if (!file.exists(f))
+        stop(pic_run_note, PIPE_REPO, " checkout first")
+    d <- fread(f)
+    d[amplicon == "16S"]   # step 12 ran on 16S only; ITS has no picrust2 output
+}
+
+#' The pilot libraries with their arm and date, in field order (from the samples table).
+pic_meta <- function() {
+    d <- sql("SELECT sample_id, farming_practices, sampling_date FROM samples WHERE amplicon = '16S'")
+    d[, arm := farm_arm(farming_practices)]
+    d[order(sampling_date, sample_id)]
+}
+
+pic_summary <- function() {
+    f <- file.path(pipe_root(), "pipeline", "out", "picrust2_summary.csv")
+    if (!file.exists(f))
+        stop(pic_run_note, PIPE_REPO, " checkout first")
+    fread(f)
+}
+
+pic_nsti <- function() {
+    f <- file.path(pipe_root(), "pipeline", "out", "picrust2_nsti.csv")
+    if (!file.exists(f))
+        stop(pic_run_note, PIPE_REPO, " checkout first")
+    d <- fread(f)
+    d[amplicon == "16S"]
+}
+
+pic_da <- function() {
+    f <- file.path(pipe_root(), "pipeline", "out", "da_functional.csv")
+    if (!file.exists(f))
+        stop(pic_run_note, PIPE_REPO, " checkout first")
+    fread(f)
+}
+
+PIC_LABELS <- c(ko = "KEGG orthologues", ec = "EC numbers", pathway = "pathways")
+
+#' Share of each library's predicted abundance per marker, top N drawn as themselves.
+pic_shares <- function(x, marker, top) {
+    d <- x[marker == marker, .(abundance = sum(abundance)), by = .(sample_id, marker_id)]
+    shiny::validate(shiny::need(nrow(d) > 0,
+                   paste0("No ", PIC_LABELS[[marker]], " predictions published.")))
+    tot <- d[, .(s = sum(abundance)), by = sample_id]
+    d <- merge(d, tot, by = "sample_id")
+    d[, pct := 100 * abundance / s][, `:=`(abundance = NULL, s = NULL)]
+    rk <- d[, .(p = sum(pct)), by = marker_id][order(-p)]$marker_id
+    d[, marker_id := factor(fifelse(marker_id %in% head(rk, top), marker_id, "other"),
+                            levels = c(rev(head(rk, top)), "other"))]
+    d
+}
+
+#' One stacked bar per library, faceted by arm, in field order.
+pic_stack_plot <- function(x, meta, marker, top) {
+    d <- pic_shares(x, marker, top)
+    d <- merge(d, meta, by = "sample_id")
+    shiny::validate(shiny::need(nrow(d) > 0, "None of the published predictions match the pilot libraries."))
+    d[, sample_id := factor(sample_id, levels = unique(meta$sample_id))]
+    ggplot(d, aes(sample_id, pct, fill = marker_id)) +
+        geom_col(width = 0.8) +
+        facet_wrap(~ arm, scales = "free_x", nrow = 1) +
+        scale_fill_brewer(palette = "Spectral", name = NULL) +
+        labs(x = NULL, y = paste0("% of predicted ", PIC_LABELS[[marker]], " abundance")) +
+        qc_theme() +
+        theme(axis.text.x = element_text(angle = 90, size = 7))
+}
+
+#' Mean share per arm of the same table.
+pic_arm_plot <- function(x, meta, marker, top) {
+    d <- pic_shares(x, marker, top)
+    d <- merge(d, meta, by = "sample_id")
+    bar <- d[, .(pct = mean(pct)), by = .(arm, marker_id)]
+    ggplot(bar, aes(arm, pct, fill = marker_id)) +
+        geom_col(width = 0.7) +
+        scale_fill_brewer(palette = "Spectral", name = NULL) +
+        labs(x = NULL, y = paste0("% of predicted ", PIC_LABELS[[marker]], ", mean per arm")) +
+        qc_theme()
+}
+
+#' Read-weighted NSTI per library against step 12's 2.0 cut-off.
+pic_nsti_plot <- function(nsti, meta) {
+    d <- merge(nsti, meta, by = "sample_id")
+    shiny::validate(shiny::need(nrow(d) > 0, "No per-library NSTI published."))
+    d[, sample_id := factor(sample_id, levels = unique(meta$sample_id))]
+    ggplot(d, aes(sample_id, weighted_nsti, fill = arm)) +
+        geom_col(width = 0.8) +
+        geom_hline(yintercept = 2, linetype = "dashed", colour = "#495057") +
+        annotate("text", x = 0.6, y = 2.15, hjust = 0, size = 3, colour = "#495057",
+                 label = "step 12 cut-off (NSTI 2)") +
+        scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+        labs(x = NULL, y = "read-weighted NSTI") +
+        qc_theme() +
+        theme(axis.text.x = element_text(angle = 90, size = 7))
+}
+
+#' The step-12 summary as a two-column table: what went in, what came out, how well placed.
+PIC_SUM_KEYS <- c(n_samples = "libraries", asvs = "ASVs in", reads = "reads in",
+                  asvs_kept = "ASVs placed", reads_kept = "reads placed",
+                  pct_reads_kept = "% reads placed", pct_reads_not_placed = "% reads not placed",
+                  n_kos = "KOs predicted", n_ecs = "EC numbers predicted",
+                  n_pathways = "pathways predicted", nsti_asv_median = "median ASV NSTI",
+                  weighted_nsti_min = "min library NSTI", weighted_nsti_median = "median library NSTI",
+                  weighted_nsti_max = "max library NSTI", placement_tool = "placement tool",
+                  max_nsti = "NSTI cut-off", picrust2_version = "PICRUSt2 version",
+                  source_dataset = "source dataset")
+
+pic_sum_table <- function(s) {
+    s <- s[1]
+    keys <- intersect(names(PIC_SUM_KEYS), names(s))
+    data.table(setting = unname(PIC_SUM_KEYS[keys]), value = as.character(unlist(s[, ..keys])))
+}
+
+#' The nitrogen-cycle test, one term at a time.
+pic_da_table <- function(d, term = "farming_practices") {
+    tt <- term
+    d <- d[term == tt & level != ""]
+    shiny::validate(shiny::need(nrow(d) > 0, "No rows for that contrast."))
+    d <- d[order(q_value)][, .(ko, gene, process,
+                               lfc = round(lfc, 3), se = round(se, 3),
+                               p_value = signif(p_value, 3), q_value = signif(q_value, 3),
+                               significant_q, tested, estimable)]
+    setnames(d, "significant_q", "significant (q < 0.05)")
+    d
 }

@@ -13,7 +13,29 @@ library(plotly)
 # utils.R sits next to this file, whether the app runs from the source tree or from the
 # installed package.
 utils_file <- system.file("utils.R", package = "kcbbedashboard")
-source(if (nzchar(utils_file)) utils_file else "utils.R")
+utils_file <- if (nzchar(utils_file)) utils_file else "utils.R"
+
+# source() evaluates without byte-compiling, and the helpers below run on every figure of every
+# session. Compile them once per R process into a cached environment and copy the result into
+# this scope; the cache is keyed on the file's modification time, so editing utils.R recompiles.
+{
+    utils_key <- paste(normalizePath(utils_file), file.info(utils_file)$mtime, sep = "|")
+    ge <- globalenv()
+    if (!identical(getOption("kcbbe.utils_key"), utils_key) ||
+        !exists("kcbbe_utils_env", ge, inherits = FALSE)) {
+        e <- new.env(parent = globalenv())
+        source(utils_file, local = e)
+        for (nm in ls(e)) {
+            v <- get(nm, e)
+            if (is.function(v)) v <- tryCatch(compiler::cmpfun(v), error = function(x) v)
+            assign(nm, v, envir = e)
+        }
+        assign("kcbbe_utils_env", e, envir = ge)
+        options(kcbbe.utils_key = utils_key)
+    }
+    e <- get("kcbbe_utils_env", ge)
+    for (nm in ls(e)) assign(nm, get(nm, e))
+}
 
 
 server <- function(input, output, session) {
@@ -69,6 +91,18 @@ server <- function(input, output, session) {
 
     output$tax_pie <- renderPlotly({
         pie_plot(inp("tpi", "amp", "16S"), inp("tpi", "sample", "all"), inp("tpi", "top", 25))
+    })
+
+    # ---- Correlations ------------------------------------------------------------------
+    # The published PERMANOVA / PERMDISP grid and partition model, read from beta_tests and
+    # beta_partition and drawn as-is: the app never refits a model.
+    output$cor_heat <- renderPlotly({
+        cor_heat(inp("cor", "amp", "16S"), inp("cor", "test", "PERMANOVA"))
+    })
+
+    output$cor_part <- renderPlotly({
+        cor_part_plot(inp("corp", "amp", "16S"), inp("corp", "model", "core"),
+                      inp("corp", "sch", "within_block"))
     })
 
     # ---- QC tab -----------------------------------------------------------------------
@@ -325,6 +359,73 @@ server <- function(input, output, session) {
         t <- da_methods_note(inp("dat", "amp", "ITS"))
         shiny::validate(shiny::need(nzchar(t), ""))
         p(class = "small text-muted", t)
+    })
+
+    # ---- Functional analysis (pipeline/faprotax.R) ------------------------------------------
+    # The published FAPROTAX CSVs, read through fa_rows(); the app never reruns the annotation,
+    # so a missing file stops the tab with the instruction to run pipeline/faprotax.R.
+    fa <- reactive(fa_rows())
+
+    observe({
+        d <- fa()
+        updateSelectInput(session, "fams_ids", "Libraries:",
+                          choices = setNames(d$sample_id,
+                              paste(d$sample_id, as.character(d$arm), d$sampling_date, sep = " \u00b7 ")))
+    })
+
+    observe({
+        top <- fa_top_groups(fa(), 15)
+        updateSelectInput(session, "fag_groups", "Groups:", choices = top, selected = head(top, 5))
+    })
+
+    output$fa_stack <- renderPlot(fa_stack_plot(fa(), inp("fas", "norm", "labelled"),
+                                                inp("fas", "top", 10)))
+
+    output$fa_samples <- renderPlot({
+        ids <- inp("fams", "ids")
+        if (is.null(ids)) ids <- fa()$sample_id
+        fa_sample_plot(fa(), ids, inp("fams", "norm", "labelled"), inp("fams", "top", 10))
+    })
+
+    output$fa_groups <- renderPlot({
+        g <- inp("fag", "groups")
+        if (is.null(g)) g <- head(fa_top_groups(fa()), 5)
+        fa_group_box_plot(fa(), g, inp("fag", "norm", "labelled"))
+    })
+
+    output$fa_coverage <- renderPlot(fa_coverage_plot(fa()))
+
+    output$fa_cov_table <- DT::renderDT({
+        DT::datatable(fa_cov_table(fa()), rownames = FALSE, selection = "none",
+                      colnames = c("library", "arm", "sampling date", "filtered reads",
+                                   "% uncertain", "% confidence", "mean functions"),
+                      options = list(pageLength = 12, scrollX = TRUE, dom = "t"))
+    })
+
+    # ---- PICRUSt2 subtab (dataset pipeline steps 12/12b) ------------------------------------
+    # The published predictions of the dataset that ran step 12/12b (now the strat16 pilot).
+    # The app reads them and never reruns the prediction, so a missing file stops the subtab
+    # with the instruction to run the pipeline.
+    pic  <- reactive(pic_rows())
+    picm <- reactive(pic_meta())
+
+    output$pic_stack <- renderPlot(pic_stack_plot(pic(), picm(),
+                                                  inp("pic", "marker", "ko"), inp("pic", "top", 10)))
+
+    output$pic_arm <- renderPlot(pic_arm_plot(pic(), picm(),
+                                              inp("pic_arm", "marker", "ko"), inp("pic_arm", "top", 10)))
+
+    output$pic_nsti <- renderPlot(pic_nsti_plot(pic_nsti(), picm()))
+
+    output$pic_sum_table <- DT::renderDT({
+        DT::datatable(pic_sum_table(pic_summary()), rownames = FALSE, selection = "none",
+                      options = list(pageLength = 20, dom = "t"))
+    })
+
+    output$pic_da_table <- DT::renderDT({
+        DT::datatable(pic_da_table(pic_da(), inp("pic_da", "term", "farming_practices")),
+                      rownames = FALSE, selection = "none",
+                      options = list(pageLength = 20, scrollX = TRUE, dom = "t"))
     })
 
     # ---- The date rails ------------------------------------------------------------------

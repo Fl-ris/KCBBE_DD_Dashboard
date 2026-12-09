@@ -476,7 +476,7 @@ ui <- page_fluid(
                                     "520px",
                                     footer = p(class = "small text-muted",
                     "The same model run twice, on independent plot x date units and on libraries. They usually agree on size and direction; the library-level run reaches significance more often because the two cores of one plot are then counted twice, which is why the unit-level column is the headline of this database. Where no genus is significant at unit level the points are drawn in one grey and the figure shows only how closely the two units track each other."))),
-
+                    
                         fig_row(list(
                             selectInput("dain_amp", "Amplicon:",
                                         c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
@@ -501,11 +501,147 @@ ui <- page_fluid(
                             full_screen = TRUE
                         ))
                     ),
-
-                    tabPanel("Other graphs here...", "test.")
                 )
         ),
-        nav_panel("Correlations", "Correlations between features here."),
+        nav_panel("Correlations",
+
+            # The two published multivariate tables of the pipeline, drawn here and never refit:
+            # beta_tests (PERMANOVA / PERMDISP per factor and distance) and beta_partition (the
+            # adjusted R2 of each factor in the redundancy analysis, permuted within block or date).
+            fig_row(list(
+                selectInput("cor_amp", "Amplicon:",
+                            c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
+                selectInput("cor_test", "Test:",
+                            c("PERMANOVA (location)" = "PERMANOVA",
+                              "PERMDISP (spread)" = "PERMDISP"))
+            ), fig_card("Which factor shifts the community?", "cor_heat", "480px",
+                        kind = "plotly",
+                        footer = p(class = "small text-muted",
+                "Each cell is one p-value for that factor at that distance: a low (red) p means the communities of the groups sit apart, a high (green) one means no difference was found. Hover for the test statistic and n, and switch to PERMDISP to check whether a low PERMANOVA p is a shift in location or only a difference in spread."))),
+
+            fig_row(list(
+                selectInput("corp_amp", "Amplicon:",
+                            c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
+                # the choices repeat COR_MODELS and COR_SCHEMES of inst/utils.R: ui.R is read
+                # before utils.R is sourced (see the note at the top of this file)
+                selectInput("corp_model", "Model:",
+                            c("core (date + block + practice)" = "core",
+                              "without block" = "no_block",
+                              "with covered crop" = "with_crop",
+                              "with technical covariates" = "with_technical")),
+                selectInput("corp_sch", "Permutations:",
+                            c("within block" = "within_block",
+                              "within sampling date" = "within_date"))
+            ), fig_card("What does each factor explain beyond the others?", "cor_part",
+                        "480px", kind = "plotly",
+                        footer = p(class = "small text-muted",
+                "Each bar is the share of the community (adjusted R2) that one factor explains while the other factors of the model are held in, with its permutation p on the bar. Soil communities rarely explain more than a few percent, so compare the bars with each other rather than with 1.")))
+        ),
+        nav_panel("Functional analysis",
+            navset_tab(
+
+                nav_panel("FAPROTAX annotation",
+
+            # FAPROTAX functional annotation of the 16S libraries: the app reads the published
+            # CSVs of pipeline/faprotax.R and never reruns the annotation. v2 labels the whole
+            # community, so the card beside the figures reports how uncertain those labels are.
+            card(card_header("Reading this tab"),
+                 p(class = "small text-muted",
+                   "FAPROTAX-mapper 2.1 places the SILVA lineages of the 16S feature table onto ",
+                   "functional groups taken from the literature: the function of a genus is inferred from ",
+                   "its cultured relatives, not measured. Version 2 places every OTU phylogenetically, so ",
+                   "the whole community carries a label; what varies is how certain that label is ",
+                   "(per library in the last card): shares are computed over the labelled reads unless ",
+                   "a card says otherwise. ITS is not a prokaryotic marker and has no FAPROTAX annotation.")),
+
+            fig_row(list(
+                selectInput("fas_norm", "Shares of:",
+                            c("labelled reads" = "labelled", "all filtered reads" = "filtered")),
+                sliderInput("fas_top", "Groups drawn as themselves:", 5, 20, 10)
+            ), fig_card("Functional groups per farming practice", "fa_stack", "440px",
+                        footer = p(class = "small text-muted",
+                        "Mean share of each group over the libraries of an arm; the rest folds into 'other'. Compare the arms with each other, not with 1."))),
+
+            fig_row(list(
+                selectInput("fams_norm", "Shares of:",
+                            c("labelled reads" = "labelled", "all filtered reads" = "filtered")),
+                sliderInput("fams_top", "Groups drawn as themselves:", 5, 20, 10),
+                # choices filled by the server from the published table, arm- and date-labelled
+                selectInput("fams_ids", "Libraries:", choices = NULL, multiple = TRUE)
+            ), fig_card("Functional groups per library", "fa_samples", "560px",
+                        footer = p(class = "small text-muted",
+                        "One stacked bar per library, faceted by arm and kept in field order. With nothing selected all 48 libraries are drawn."))),
+
+            fig_row(list(
+                # choices filled by the server: the most abundant groups, top five preselected
+                selectInput("fag_groups", "Groups:", choices = NULL, multiple = TRUE),
+                selectInput("fag_norm", "Shares of:",
+                            c("labelled reads" = "labelled", "all filtered reads" = "filtered"))
+            ), fig_card("Group shares per library, by arm", "fa_groups", "440px",
+                        footer = p(class = "small text-muted",
+                        "Each panel is one FAPROTAX group: boxes span the libraries of an arm, dots are individual libraries. This draws the published table; it is not a test."))),
+
+            fig_row(list(),
+                     fig_card("How certain are the labels?", "fa_coverage", "440px",
+                              footer = p(class = "small text-muted",
+                              "FAPROTAX 2 labels every OTU, so coverage is 100% everywhere; this card shows instead the share of each library's filtered reads whose OTU carries no function with a confident probability (best p < 0.9). A high share makes every share above a share resting on uncertain inference.")),
+                     card(card_header("Confidence per library"),
+                          DT::DTOutput("fa_cov_table")))),
+
+                nav_panel("PICRUSt2 predictions",
+
+            # PICRUSt2 predicts functional abundances from the 16S markers themselves (step 12 of
+            # the dataset pipeline); the app reads what the KCBBE_Datadashboard pipeline publishes
+            # (out/picrust2_abundance.csv, out/picrust2_summary.csv, out/da_functional.csv) and
+            # never reruns the prediction. The published rows come from the strat16 pilot - a
+            # 16S-only subset of the full run - until the full run has step 12 too.
+            card(card_header("Reading this tab"),
+                 p(class = "small text-muted",
+                   "PICRUSt2 places the 16S ASVs on the reference tree and reads the functional",
+                   "content of their relatives: KEGG orthologues (KO), EC numbers and pathway",
+                   "abundances are predicted, not measured. The published predictions below come",
+                   "from the stratified 16S pilot (strat16: 16 of the field's libraries, 16S only);",
+                   "the full run will carry its own predictions once its step 12 has run, and this",
+                   "tab will follow the published table without changing.")),
+
+            fig_row(list(
+                selectInput("pic_marker", "Predicted by:",
+                            c("KEGG orthologues (KO)" = "ko",
+                              "EC numbers" = "ec", "Pathways" = "pathway")),
+                sliderInput("pic_top", "Markers drawn as themselves:", 5, 30, 10)
+            ), fig_card("Predicted function per library", "pic_stack", "560px",
+                        footer = p(class = "small text-muted",
+                        "One stacked bar per pilot library, faceted by farming arm and kept in field order: the share of that library's predicted abundance carried by each marker, the rest folded into 'other'. Markers are identifiers (K02588, EC:1.14.99.-, PWY-...); the nitrogen card below names the ones that matter here."))),
+
+            fig_row(list(
+                selectInput("pic_arm_marker", "Predicted by:",
+                            c("KEGG orthologues (KO)" = "ko",
+                              "EC numbers" = "ec", "Pathways" = "pathway")),
+                sliderInput("pic_arm_top", "Markers drawn as themselves:", 5, 30, 10)
+            ), fig_card("Predicted function per farming practice", "pic_arm", "440px",
+                        footer = p(class = "small text-muted",
+                        "Mean share of each marker over the libraries of an arm. With 16 pilot libraries the arms are small; compare the arms with each other, not with 1."))),
+
+            fig_row(list(),
+                     fig_card("How much of the prediction is trustworthy?", "pic_nsti", "440px",
+                              footer = p(class = "small text-muted",
+                              "NSTI scores how well each ASV's placement on the reference tree matches the tree's own expectation; above 2.0 the prediction is noise and step 12 dropped those ASVs. The bar shows each pilot library's read-weighted NSTI against that cut-off - everything under it, so the predictions rest on well-placed markers.")),
+                     card(card_header("Step-12 summary"),
+                          DT::DTOutput("pic_sum_table"))),
+
+            card(card_header("Nitrogen-cycle differential abundance (pilot)"),
+                 card_body(
+                     selectInput("pic_da_term", "Contrast:",
+                                 c("Farming (regenerative vs conventional)" = "farming_practices",
+                                   "Sampling date" = "sampling_date")),
+                     DT::DTOutput("pic_da_table"), min_height = "300px"),
+                 card_footer(p(class = "small text-muted",
+                 "ANCOM-BC2 over the predicted nitrogen-cycle KO abundances (step 12b): one row per KO, regenerative vs conventional, with the gene and process from the KO table. The pilot tested 20 KOs on 14 libraries and found none significant at q < 0.05 - this table is that null result, with the effect sizes and intervals, not a showcase.")),
+                 full_screen = TRUE),
+                )
+            )
+        ),
+
         nav_panel("Browse database", "Database stuff here..."),
     )
 
