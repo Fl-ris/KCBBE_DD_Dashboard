@@ -1,84 +1,89 @@
-# ---- The landing tab: one library selection every other tab reads ----------------------------
-# The cohort is a set of library rows (amplicon x sample_id, both needed: one library id is one
-# plot core read on both amplicons). Cards intersect it with their own amplicon picker; the arm
-# filters the cards used to carry live here and only here.
+# ---- The landing tab: one sample-core selection every other tab reads -----------------------
+# The cohort is the set of picked plot cores. One core id is one soil sample read on both
+# amplicons, so the amplicon switch chooses which marker of the picked cores the library-level
+# figures read. The arm and date menus re-pick the list; the list itself is the single source
+# of truth - no card filters the selection again.
 
 selection_ui <- function(id) {
     ns <- NS(id)
-    card(card_header("Choose the libraries to look at"),
+    card(card_header("Choose the samples to look at"),
          card_body(
-             radioButtons(ns("mode"), NULL,
-                          c("One sample" = "one",
-                            "Several samples" = "several",
-                            "All libraries per farming arm" = "all"),
-                          selected = "all"),
-             uiOutput(ns("pickers")),
-             uiOutput(ns("summary"))),
+             layout_columns(
+                 col_width = 5,
+                 selectInput(ns("libs"), "Sample cores:", choices = NULL, multiple = TRUE),
+                 div(class = "d-flex gap-2 mt-2",
+                     actionButton(ns("sel_all"), "Select all",
+                                  class = "btn-sm btn-outline-secondary"),
+                     actionButton(ns("sel_none"), "Clear",
+                                  class = "btn-sm btn-outline-secondary"))),
+             layout_columns(
+                 col_width = 5, offset = 1,
+                 selectInput(ns("arm"), "Select a farming arm:", choices = NULL),
+                 selectInput(ns("date"), "Select a sampling date:", choices = NULL),
+                 selectInput(ns("amp"), "Amplicon:",
+                             c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
+                 uiOutput(ns("summary")))),
          card_footer(p(class = "small text-muted",
-             "The choice follows you to every other tab: the library-level figures there draw these",
-             "libraries and nothing else. Amplicon pickers on the cards still apply on top, so a",
-             "16S card reads the 16S libraries of the selection. The published tests (alpha,",
-             "differential abundance, correlations) cover the whole design whatever is chosen here,",
+             "Picking an arm or a date replaces the list above with exactly the cores that match;",
+             "the list is then free to edit by hand. The amplicon switch chooses which marker of",
+             "a core the library-level figures read. The published tests (alpha, differential",
+             "abundance, correlations) always cover the whole design, whatever is chosen here,",
              "and their cards say so.")))
 }
 
-#' The libraries of the current mode, as rows of all_libs(). Null means "pick nothing yet".
+#' The cohort: the picked cores and the libraries they make at the chosen amplicon. Returns
+#' amp() ("16S" | "ITS"), cores() (picked sample ids), libs() (rows of all_libs() at the chosen
+#' amplicon) and libs_all() (both markers of the picked cores, for the cross-marker figures).
 selection_server <- function(id) {
     moduleServer(id, function(input, output, session) {
-        # Shiny does not hand the module an `ns`; the widgets built inside renderUI below
-        # namespace their ids through it.
-        ns <- session$ns
-
-        libs <- reactive(all_libs())
-        # "16S · S20240805_0001 · regenerative · 2025-04-09": the id alone does not say which
-        # marker or which arm a library belongs to
-        lab <- function(d) paste(d$amplicon, d$sample_id, as.character(d$arm),
-                                 d$sampling_date, sep = " \u00b7 ")
-
-        output$pickers <- renderUI({
-            d <- libs()
-            switch(input$mode %||% "all",
-                   one = selectInput(ns("one_lib"), "Library:", choices = setNames(
-                       paste(d$amplicon, d$sample_id), lab(d)), selected = NULL),
-                   several = selectInput(ns("sev_libs"), "Libraries:", multiple = TRUE,
-                                         choices = setNames(paste(d$amplicon, d$sample_id),
-                                                            lab(d)), selected = NULL),
-                   checkboxGroupInput(ns("all_arms"), "Farming arms:",
-                                      choices = FARM_LEVELS, selected = FARM_LEVELS))
+        core_rows <- reactive({
+            d <- unique(all_libs()[, .(sample_id, arm, sampling_date)])
+            d[order(sampling_date, sample_id)]
         })
 
-        cohort <- reactive({
-            d <- libs()
-            key <- paste(d$amplicon, d$sample_id)
-            m <- input$mode %||% "all"
-            if (identical(m, "one")) {
-                k <- input$one_lib
-                if (is.null(k)) return(d[0, , drop = FALSE])
-                d[key %in% k]
-            } else if (identical(m, "several")) {
-                k <- input$sev_libs
-                if (is.null(k) || !length(k)) return(d[0, , drop = FALSE])
-                d[key %in% k]
-            } else {
-                d[arm %in% input$all_arms]
-            }
+        # the picker, once: choices with everything selected; later selection changes come only
+        # from the brushes and buttons below, so nothing echoes an old value over a new one
+        observe({
+            d <- core_rows()
+            updateSelectInput(session, "libs",
+                              choices = setNames(d$sample_id,
+                                                 paste(d$sample_id, d$arm, d$sampling_date,
+                                                       sep = " \u00b7 ")),
+                              selected = d$sample_id)
+            updateSelectInput(session, "arm", choices = c("all arms" = "", FARM_LEVELS))
+            updateSelectInput(session, "date",
+                              choices = c("all dates" = "", sort(unique(d$sampling_date))))
         })
+
+        # arm and date are brushes on the list: any change replaces the selection
+        observe({
+            a <- input$arm %||% ""
+            dt <- input$date %||% ""
+            d <- core_rows()
+            updateSelectInput(session, "libs",
+                              selected = d[(if (nzchar(a)) arm == a else TRUE) &
+                                          (if (nzchar(dt)) sampling_date == dt else TRUE)]$sample_id)
+        })
+
+        observeEvent(input$sel_all,
+                     updateSelectInput(session, "libs", selected = core_rows()$sample_id))
+        observeEvent(input$sel_none,
+                     updateSelectInput(session, "libs", selected = character(0)))
+
+        picked <- reactive(input$libs %||% character(0))
+        amp <- reactive(input$amp %||% "16S")
+        libs <- reactive(all_libs()[amplicon == amp() & sample_id %in% picked()])
+        libs_all <- reactive(all_libs()[sample_id %in% picked()])
 
         output$summary <- renderUI({
-            d <- cohort()
-            counts <- if (nrow(d)) paste(vapply(unique(d$amplicon), function(a) sprintf("%d %s",
-                sum(d$amplicon == a), a), character(1)), collapse = " \u00b7 ") else ""
-            tagList(
-                p(class = if (nrow(d)) NULL else "small text-muted",
-                  if (nrow(d)) sprintf("%d libraries in view - %s", nrow(d), counts) else
-                      "No libraries picked yet - the library-level figures stay empty until there are some."),
-                actionButton(ns("reset"), "Back to all libraries", class = "btn-sm btn-outline-secondary"))
+            n <- length(picked())
+            p(class = if (n) NULL else "small text-muted",
+              if (n) sprintf("%d of %d cores in view \u00b7 %d %s libraries",
+                             n, nrow(core_rows()), nrow(libs()), amp())
+              else "No cores picked - the library-level figures stay empty.")
         })
 
-        observeEvent(input$reset, {
-            updateRadioButtons(session, "mode", selected = "all")
-        })
-
-        list(mode = reactive(input$mode %||% "all"), libs = cohort)
+        list(amp = amp, cores = picked, libs = libs, libs_all = libs_all,
+             n_cores = reactive(nrow(core_rows())))
     })
 }

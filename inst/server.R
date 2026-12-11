@@ -57,72 +57,52 @@ server <- function(input, output, session) {
         if (is.null(v)) default else v
     }
 
-    # The landing tab's library selection: rows of all_libs() that every library-level card
-    # below intersects with its own amplicon picker. cohort_ids() is the id half of that,
-    # for the readers whose query is already scoped to one amplicon.
+    # The landing tab's sample-core selection. libs() is the rows of all_libs() at the marker the
+    # amplicon switch picked; libs_all() carries both markers of the picked cores, for the
+    # cross-marker figures; cores() are the picked ids alone, for the 16S-only published tables.
     cohort <- selection_server("sel")
-    cohort_ids <- function(amp) {
-        d <- cohort$libs()
-        if (!identical(amp, "both")) d <- d[amplicon == amp]
-        unique(d$sample_id)
-    }
+    AMP <- function() cohort$amp()
+
+    output$cohort_banner <- renderUI(
+        p(class = "small text-muted",
+          sprintf("In view: %s of %d sample cores - picked on the Choose libraries tab.",
+                  if (identical(AMP(), "16S")) "16S (bacteria)" else "ITS (fungi)",
+                  length(cohort$cores()))))
 
     # ---- Community plots (Statistics / Phyloseq) ----------------------------------------------
-    # pipeline/empress/out (ASVs, taxonomy, phylogeny) and out/samples. Each card picks its own
-    # amplicon: reading the tree of one marker next to the heatmap of the other is a comparison a
-    # reader makes on purpose, not a mistake to be synchronised away.
-    output$community_tree <- renderPlot(tree_plot(inp("cmt", "amp", "16S")))
+    # pipeline/empress/out (ASVs, taxonomy, phylogeny) and out/samples.
+    output$community_tree <- renderPlot(tree_plot(AMP()))
 
-    output$community_bar <- renderPlot(bar_plot(inp("cmb", "amp", "16S"), cohort$libs()))
+    output$community_bar <- renderPlot(bar_plot(AMP(), cohort$libs()))
 
-    output$community_ord <- renderPlot(ord_plot(inp("cmo", "amp", "16S"), cohort$libs()))
+    output$community_ord <- renderPlot(ord_plot(AMP(), cohort$libs()))
 
-    output$community_heat <- renderPlot(heat_plot(inp("cmh", "amp", "16S"),
-                                                  cohort = cohort$libs()))
+    output$community_heat <- renderPlot(heat_plot(AMP(), cohort = cohort$libs()))
 
-    output$community_alpha <- renderPlot(alpha_plot(inp("cma", "amp", "16S"),
-                                                    inp("cma", "metric", "Shannon"),
+    output$community_alpha <- renderPlot(alpha_plot(AMP(), inp("cma", "metric", "Shannon"),
                                                     cohort$libs()))
 
     # ---- Species overview ---------------------------------------------------------------------
-    # Sankey flows and one pie, from out/database.db and composition.csv. The flows take the
-    # cohort; the pie lists the libraries of its own amplicon, so picking ITS there does not
-    # depend on what the Sankey above it happens to show.
-    tax_sel <- reactive({
-        amp <- inp("tsk", "amp", "16S")
-        ids <- cohort_ids(amp)
-        list(id = ids, label = sprintf("%s \u00b7 %d libraries", amp, length(ids)))
-    })
-
+    # Sankey flows and one pie, from out/database.db and composition.csv, pooled over the cohort.
     output$tax_sankey <- renderPlotly({
-        sel <- tax_sel()
-        validate(need(length(sel$id) > 0, "No libraries match this selection."))
-        sankey_plot(sel$id, inp("tsk", "amp", "16S"), inp("tsk", "top", 25), sel$label)
+        ids <- unique(cohort$libs()$sample_id)
+        validate(need(length(ids) > 0, "No libraries match this selection."))
+        sankey_plot(ids, AMP(), inp("tsk", "top", 25),
+                    sprintf("%s \u00b7 %d libraries", AMP(), length(ids)))
     })
 
-    observe({
-        amp <- inp("tpi", "amp", "16S")
-        ids <- cohort_ids(amp)
-        pies <- unique(comp_tbl()[amplicon == amp & scope_id %in% ids,
-                                 .(scope_id, label = paste0(scope_id, " \u00b7 ", arm))])
-        updateSelectInput(session, "tpi_sample", "Library:",
-                          choices = c(setNames(pies$scope_id, pies$label), "all libraries" = "all"))
-    })
-
-    output$tax_pie <- renderPlotly({
-        pie_plot(inp("tpi", "amp", "16S"), inp("tpi", "sample", "all"), inp("tpi", "top", 25))
-    })
+    output$tax_pie <- renderPlotly(pie_plot(AMP(), unique(cohort$libs()$sample_id),
+                                            inp("tpi", "top", 25)))
 
     # ---- Correlations ------------------------------------------------------------------
     # The published PERMANOVA / PERMDISP grid and partition model, read from beta_tests and
     # beta_partition and drawn as-is: the app never refits a model.
     output$cor_heat <- renderPlotly({
-        cor_heat(inp("cor", "amp", "16S"), inp("cor", "test", "PERMANOVA"))
+        cor_heat(AMP(), inp("cor", "test", "PERMANOVA"))
     })
 
     output$cor_part <- renderPlotly({
-        cor_part_plot(inp("corp", "amp", "16S"), inp("corp", "model", "core"),
-                      inp("corp", "sch", "within_block"))
+        cor_part_plot(AMP(), inp("corp", "model", "core"), inp("corp", "sch", "within_block"))
     })
 
     # ---- QC tab -----------------------------------------------------------------------
@@ -130,13 +110,8 @@ server <- function(input, output, session) {
     # drives every figure, the numbers above them and the flag list, so no card on the tab can
     # disagree with another about what is in view. The rail is sticky in CSS for the same reason
     # the figures do not get their own: it belongs to all of them at once.
-    qc_x <- reactive(qc_rows(input$qc_amp, cohort$libs(), input$qc_date,
+    qc_x <- reactive(qc_rows(AMP(), cohort$libs(),
                              keep_failed = identical(input$qc_drop, "keep")))
-
-    observe({
-        updateSelectInput(session, "qc_date", "Sampling date:",
-                          choices = c("all dates" = "", qc_dates(input$qc_amp)), selected = "")
-    })
 
     output$qc_metrics <- renderUI({
         m <- qc_metrics(qc_x(), input$qc_band, input$qc_a230)
@@ -161,7 +136,7 @@ server <- function(input, output, session) {
     output$qc_nanodrop <- renderPlot(nanodrop_plot(qc_x(), input$qc_band, input$qc_a230))
 
     output$qc_steps <- DT::renderDT({
-        p <- DT::datatable(step_log(input$qc_amp), rownames = FALSE, selection = "none",
+        p <- DT::datatable(step_log(AMP()), rownames = FALSE, selection = "none",
                            colnames = c("step", "amplicon", "reads are", "reads in", "reads out",
                                         "% kept", "ASVs in", "ASVs out", "what the step did"),
                            options = list(pageLength = 12, scrollX = TRUE, scrollY = "360px",
@@ -217,10 +192,10 @@ server <- function(input, output, session) {
     # read the published summary tables straight, because those are computed per scope by the
     # pipeline and cannot be recomputed from what is in view without redoing step 10. Each card has
     # its own rail, so the boxes can be grouped by crop while the intervals keep the whole season.
-    al_x <- reactive(alpha_rows(inp("alb", "amp", "16S"), inp("alb", "metrics", unname(ALPHA_METRICS)),
-                                inp("alb", "date", ""), cohort$libs()))
+    al_x <- reactive(alpha_rows(AMP(), inp("alb", "metrics", unname(ALPHA_METRICS)),
+                                cohort$libs()))
 
-    output$al_box <- renderPlot(alpha_box_plot(al_x(), inp("alb", "amp", "16S"),
+    output$al_box <- renderPlot(alpha_box_plot(al_x(), AMP(),
                                                inp("alb", "group", "farming_practices"),
                                                points = isTRUE(inp("alb", "points", TRUE))))
 
@@ -228,7 +203,7 @@ server <- function(input, output, session) {
     # cannot wrap, plus a plain-language reading of what those p-values may carry.
     output$al_box_note <- renderUI({
         p(class = "small text-muted",
-          alpha_p_note(inp("alb", "amp", "16S"), inp("alb", "group", "farming_practices")),
+          alpha_p_note(AMP(), inp("alb", "group", "farming_practices")),
           " A p-value is the chance of seeing a difference this size if the groups were really the",
           " same, so a small one points at a real difference and a large one means none was found.",
           " Two things keep it from being a conclusion on its own: the two cores of a plot are",
@@ -237,14 +212,14 @@ server <- function(input, output, session) {
           " Read them as indicative (docs/STATISTICS.md \u00a712).")
     })
 
-    output$al_ci <- renderPlot(alpha_ci_plot(inp("alc", "amp", "16S"),
+    output$al_ci <- renderPlot(alpha_ci_plot(AMP(),
                                              inp("alc", "metrics", unname(ALPHA_METRICS)),
-                                             inp("alc", "date", "")))
+                                             cohort$libs()))
 
-    output$al_heat <- renderPlot(alpha_heat_plot(inp("alh", "amp", "16S")))
+    output$al_heat <- renderPlot(alpha_heat_plot(AMP()))
 
     # Named apart from alpha_tests_table(), the function it calls.
-    al_test_tbl <- reactive(alpha_tests_table(inp("alh", "amp", "16S")))
+    al_test_tbl <- reactive(alpha_tests_table(AMP()))
 
     output$al_tests <- DT::renderDT({
         p <- DT::datatable(al_test_tbl(), rownames = FALSE, selection = "none",
@@ -263,47 +238,42 @@ server <- function(input, output, session) {
         content = function(file) data.table::fwrite(al_test_tbl(), file)
     )
 
-    output$al_rare <- renderPlot(alpha_rare_plot(inp("alr", "amp", "16S"),
+    output$al_rare <- renderPlot(alpha_rare_plot(AMP(),
                                                 inp("alr", "metrics", unname(ALPHA_METRICS)),
                                                 inp("alr", "group", "sampling_date"),
                                                 band = isTRUE(inp("alr", "band", TRUE)),
-                                                dates = inp("alr", "date", ""),
                                                 cohort = cohort$libs()))
 
-    output$al_scatter <- renderPlot(alpha_scatter_plot(inp("als", "amp", "16S"),
-                                                       inp("als", "date", ""), cohort$libs()))
+    output$al_scatter <- renderPlot(alpha_scatter_plot(AMP(), cohort$libs()))
 
     # Deliberately not filtered by amplicon: this figure is the comparison between the markers.
-    output$al_cross <- renderPlot(alpha_cross_plot(inp("alx", "date", ""), cohort$libs()))
+    output$al_cross <- renderPlot(alpha_cross_plot(cohort$libs_all()))
 
     # ---- Taxonomy tab -------------------------------------------------------------------
     # The composition, heatmap and richness cards draw the cohort (landing tab) and carry their
     # own date on top. The rank-abundance, prevalence and resolution figures take the amplicon
     # only - their tables are published once per amplicon - and their rails say so.
-    output$tx_stack <- renderPlot(tx_stack_plot(inp("txst", "amp", "16S"), inp("txst", "rank", "genus"),
-                                                inp("txst", "top", 12), cohort$libs(),
-                                                inp("txst", "date", "")))
+    output$tx_stack <- renderPlot(tx_stack_plot(AMP(), inp("txst", "rank", "genus"),
+                                                inp("txst", "top", 12), cohort$libs()))
 
     # The coverage sentence is a property of what is in view, so it is rebuilt with the figure; a
     # ggplot subtitle cannot hold it and a static footer would drift from the top-N slider.
     output$tx_stack_note <- renderUI({
         p(class = "small text-muted",
-          tx_stack_note(inp("txst", "amp", "16S"), inp("txst", "rank", "genus"),
-                        inp("txst", "top", 12), cohort$libs(), inp("txst", "date", "")))
+          tx_stack_note(AMP(), inp("txst", "rank", "genus"),
+                        inp("txst", "top", 12), cohort$libs()))
     })
 
-    output$tx_heat <- renderPlot(tx_heat_plot(inp("txhe", "amp", "16S"), inp("txhe", "rank", "genus"),
-                                              inp("txhe", "top", 30), cohort$libs(),
-                                              inp("txhe", "date", "")))
-    output$tx_prev <- renderPlot(tx_prev_plot(inp("txpr", "amp", "16S"), inp("txpr", "rank", "genus"),
+    output$tx_heat <- renderPlot(tx_heat_plot(AMP(), inp("txhe", "rank", "genus"),
+                                              inp("txhe", "top", 30), cohort$libs()))
+    output$tx_prev <- renderPlot(tx_prev_plot(AMP(), inp("txpr", "rank", "genus"),
                                               inp("txpr", "label", 12)))
-    output$tx_richness <- renderPlot(tx_richness_plot(inp("txri", "amp", "16S"),
-                                                      inp("txri", "date", ""), cohort$libs()))
-    output$tx_species <- renderPlot(tx_species_plot(inp("txsp", "amp", "ITS"), TX_SPECIES_N))
+    output$tx_richness <- renderPlot(tx_richness_plot(AMP(), cohort$libs()))
+    output$tx_species <- renderPlot(tx_species_plot(AMP(), TX_SPECIES_N))
     output$tx_resolution <- renderPlot(tx_resolution_plot())
 
     # Named apart from tx_taxa_table(), the function it calls - same reason as qc_flag_tbl().
-    tx_tbl <- reactive(tx_taxa_table(inp("txta", "amp", "16S"), inp("txta", "rank", "genus")))
+    tx_tbl <- reactive(tx_taxa_table(AMP(), inp("txta", "rank", "genus")))
 
     output$tx_taxa <- DT::renderDT({
         p <- DT::datatable(tx_tbl(), rownames = FALSE, selection = "none",
@@ -324,7 +294,7 @@ server <- function(input, output, session) {
     })
 
     output$tx_taxa_csv <- downloadHandler(
-        filename = function() sprintf("kcbbe_taxa_%s_%s_%s.csv", inp("txta", "amp", "16S"),
+        filename = function() sprintf("kcbbe_taxa_%s_%s_%s.csv", AMP(),
                                       inp("txta", "rank", "genus"), format(Sys.Date(), "%Y%m%d")),
         content = function(file) data.table::fwrite(tx_tbl(), file)
     )
@@ -334,18 +304,15 @@ server <- function(input, output, session) {
     # contrast, and a card that quietly dropped genera from view would change what "significant here"
     # means. Where this run found nothing for an amplicon, the card carries the sentence instead -
     # 16S has no genus at adjusted p < 0.05, and 16S publishes no sensitivity grid.
-    output$da_volcano <- renderPlot(da_volcano_plot(inp("davo", "amp", "ITS"),
-                                                    inp("davo", "unit", "unit"),
+    output$da_volcano <- renderPlot(da_volcano_plot(AMP(), inp("davo", "unit", "unit"),
                                                     inp("davo", "label", 8)))
-    output$da_ma <- renderPlot(da_ma_plot(inp("dama", "amp", "ITS"), inp("dama", "unit", "unit")))
-    output$da_bar <- renderPlot(da_bar_plot(inp("daba", "amp", "ITS"), inp("daba", "unit", "unit")))
-    output$da_armmeans <- renderPlot(da_armmeans_plot(inp("daam", "amp", "ITS"),
-                                                      inp("daam", "unit", "unit")))
-    output$da_unit_vs_sample <- renderPlot(da_unit_vs_sample_plot(inp("daut", "amp", "ITS")))
-    output$da_indicators <- renderPlot(da_indicator_plot(inp("dain", "amp", "ITS"),
-                                                        inp("dain", "top", 6)))
+    output$da_ma <- renderPlot(da_ma_plot(AMP(), inp("dama", "unit", "unit")))
+    output$da_bar <- renderPlot(da_bar_plot(AMP(), inp("daba", "unit", "unit")))
+    output$da_armmeans <- renderPlot(da_armmeans_plot(AMP(), inp("daam", "unit", "unit")))
+    output$da_unit_vs_sample <- renderPlot(da_unit_vs_sample_plot(AMP()))
+    output$da_indicators <- renderPlot(da_indicator_plot(AMP(), inp("dain", "top", 6)))
 
-    da_tbl <- reactive(da_table(inp("dat", "amp", "ITS"), inp("dat", "unit", "unit")))
+    da_tbl <- reactive(da_table(AMP(), inp("dat", "unit", "unit")))
 
     output$da_table <- DT::renderDT({
         p <- DT::datatable(da_tbl(), rownames = FALSE, selection = "none",
@@ -367,7 +334,7 @@ server <- function(input, output, session) {
     })
 
     output$da_table_csv <- downloadHandler(
-        filename = function() sprintf("kcbbe_da_%s_%s_%s.csv", inp("dat", "amp", "ITS"),
+        filename = function() sprintf("kcbbe_da_%s_%s_%s.csv", AMP(),
                                       inp("dat", "unit", "unit"), format(Sys.Date(), "%Y%m%d")),
         content = function(file) data.table::fwrite(da_tbl(), file)
     )
@@ -375,7 +342,7 @@ server <- function(input, output, session) {
     # Which method finds what for the farming contrast, published as a sentence next to the table
     # rather than as a bar chart: on 16S it would draw one bar of one genus out of 767 tested.
     output$da_methods <- renderUI({
-        t <- da_methods_note(inp("dat", "amp", "ITS"))
+        t <- da_methods_note(AMP())
         shiny::validate(shiny::need(nzchar(t), ""))
         p(class = "small text-muted", t)
     })
@@ -383,8 +350,8 @@ server <- function(input, output, session) {
     # ---- Functional analysis (pipeline/faprotax.R) ------------------------------------------
     # The published FAPROTAX CSVs, read through fa_rows(); the app never reruns the annotation,
     # so a missing file stops the tab with the instruction to run pipeline/faprotax.R.
-    # the published FAPROTAX rows are 16S only, so the cohort meets them on the 16S libraries
-    fa <- reactive(fa_rows()[sample_id %in% cohort_ids("16S")])
+    # the published FAPROTAX rows are 16S only, so they follow the picked cores, not the toggle
+    fa <- reactive(fa_rows()[sample_id %in% cohort$cores()])
 
     observe({
         top <- fa_top_groups(fa(), 15)
@@ -394,7 +361,7 @@ server <- function(input, output, session) {
     output$fa_stack <- renderPlot(fa_stack_plot(fa(), inp("fas", "norm", "labelled"),
                                                 inp("fas", "top", 10)))
 
-    output$fa_samples <- renderPlot(fa_sample_plot(fa(), cohort_ids("16S"),
+    output$fa_samples <- renderPlot(fa_sample_plot(fa(), cohort$cores(),
                                                    inp("fams", "norm", "labelled"),
                                                    inp("fams", "top", 10)))
 
@@ -417,9 +384,9 @@ server <- function(input, output, session) {
     # The published predictions of the dataset that ran step 12/12b (now the strat16 pilot).
     # The app reads them and never reruns the prediction, so a missing file stops the subtab
     # with the instruction to run the pipeline.
-    # the published predictions are 16S only, so the cohort meets them on the 16S libraries
-    pic  <- reactive(pic_rows()[sample_id %in% cohort_ids("16S")])
-    picm <- reactive(pic_meta()[sample_id %in% cohort_ids("16S")])
+    # the published predictions are 16S only, so they follow the picked cores, not the toggle
+    pic  <- reactive(pic_rows()[sample_id %in% cohort$cores()])
+    picm <- reactive(pic_meta()[sample_id %in% cohort$cores()])
 
     output$pic_stack <- renderPlot(pic_stack_plot(pic(), picm(),
                                                   inp("pic", "marker", "ko"), inp("pic", "top", 10)))
@@ -427,7 +394,7 @@ server <- function(input, output, session) {
     output$pic_arm <- renderPlot(pic_arm_plot(pic(), picm(),
                                               inp("pic_arm", "marker", "ko"), inp("pic_arm", "top", 10)))
 
-    output$pic_nsti <- renderPlot(pic_nsti_plot(pic_nsti()[sample_id %in% cohort_ids("16S")],
+    output$pic_nsti <- renderPlot(pic_nsti_plot(pic_nsti()[sample_id %in% cohort$cores()],
                                                 picm()))
 
     output$pic_sum_table <- DT::renderDT({
@@ -441,22 +408,30 @@ server <- function(input, output, session) {
                       options = list(pageLength = 20, scrollX = TRUE, dom = "t"))
     })
 
-    # ---- The date rails ------------------------------------------------------------------
-    # One observer per rail that offers a sampling date, filled from the amplicon that card is
-    # showing. The alpha cross-amplicon card has a date but no amplicon, so it gets every date.
-    for (p in c("alb", "alc", "alr", "als", "txst", "txhe", "txri")) {
-        local({
-            p <- p
-            observe({
-                amp <- inp(p, "amp", "16S")
-                updateSelectInput(session, paste0(p, "_date"), "Sampling date:",
-                                  choices = c("all dates" = "", qc_dates(amp)), selected = "")
-            })
-        })
-    }
+    # ---- What is in the selected samples ------------------------------------------------------
+    output$what_summary <- DT::renderDT({
+        p <- DT::datatable(what_summary(cohort$libs_all()), rownames = FALSE, selection = "none",
+                           colnames = c("amplicon", "library", "sampling date", "farming arm",
+                                        "filtered reads", "observed ASVs", "genera seen",
+                                        "Shannon", "top genus", "% of top genus"),
+                           options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
+                                          dom = "tip", autoWidth = FALSE,
+                                          columnDefs = dt_widths(c(70, 135, 110, 115, 105, 100,
+                                                                   95, 75, 170, 100),
+                                                                  right = 4:7)))
+        p <- DT::formatRound(p, columns = "reads_filtered", digits = 0, mark = ",")
+        p <- DT::formatRound(p, columns = c("observed_features", "n_genera_observed"), digits = 0)
+        DT::formatRound(p, columns = c("shannon", "top_genus_pct"), digits = 2)
+    })
 
-    observe({
-        updateSelectInput(session, "alx_date", "Sampling date:",
-                          choices = c("all dates" = "", qc_dates("both")), selected = "")
+    output$what_organism <- DT::renderDT({
+        DT::datatable(what_organism(cohort$libs_all(), input$what_term),
+                      rownames = FALSE, selection = "none",
+                      colnames = c("amplicon", "rank", "taxon", "library", "farming arm",
+                                   "sampling date", "reads", "% of library"),
+                      options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
+                                     dom = "tip", autoWidth = FALSE,
+                                     columnDefs = dt_widths(c(70, 75, 230, 135, 115, 110, 80,
+                                                              95), right = c(6L, 7L))))
     })
 }

@@ -83,12 +83,47 @@ ui <- page_fluid(
         }
         .sidebar { border-right: 1px dashed #dee2e6; }
 
+        /* bslib clips card contents with overflow:auto, which traps a dropdown inside its own
+           card: the option list becomes a tiny scroll window behind the card edge. Cards and
+           rails that hold a dropdown stop clipping; the list floats above what follows. */
+        .bslib-card:has(.selectize-control) { overflow: visible; }
+        .bslib-card > .card-body:has(.selectize-control) { overflow: visible; }
+        .bslib-sidebar-layout > .sidebar:has(.selectize-control) { overflow: visible; }
+        .selectize-dropdown { z-index: 1080; }
+
     "))),
     headerPanel("Dubbele Dijk Datadashboard"),
+    # Which cores the library-level figures are drawing right now (rendered by server.R).
+    uiOutput("cohort_banner"),
     navset_tab(
-        # The landing tab: the one library selection every other tab reads (inst/selection.R).
+        # The landing tab: the one sample selection every other tab reads (inst/selection.R).
         nav_panel("Choose libraries",
                   selection_ui("sel")),
+
+        nav_panel("In these samples",
+
+            card(card_header("Search for an organism in the selected samples"),
+                 card_body(layout_columns(
+                     col_width = 5,
+                     textInput("what_term", "Name, or part of it:",
+                               placeholder = "genus, family, species, hypothesis..."))),
+                 card_footer(p(class = "small text-muted",
+                   "Every taxon of any rank whose label or lineage contains the name, with its share",
+                   "of each selected library. Searching a genus also lists the named species below it."
+                   ))),
+
+            card(card_header("Matches in the selected libraries"),
+                 DT::DTOutput("what_organism"),
+                 full_screen = TRUE),
+
+            card(card_header("Selected libraries at a glance"),
+                 DT::DTOutput("what_summary"),
+                 card_footer(p(class = "small text-muted",
+                   "Both markers of every selected core: depth, richness, Shannon and the most",
+                   "abundant genus. Diversity numbers are computed at the shared rarefied depth; a",
+                   "library set aside for too few reads has none.")),
+                 full_screen = TRUE),
+        ),
 
         nav_panel(
             "QC",
@@ -102,14 +137,6 @@ ui <- page_fluid(
                 # QC functions - ui.R is read before utils.R.
                 page_sidebar(title = "Quality control of the libraries:",
                                              sidebar=(list(
-                                                 selectInput("qc_amp", "Amplicon:",
-                                                             c("both amplicons" = "both",
-                                                               "16S (bacteria)" = "16S",
-                                                               "ITS (fungi)" = "ITS")),
-                                                 # the empty value is what qc_rows() reads as "no date filter";
-                                                 # server.R fills the list from the table, per marker
-                                                 selectInput("qc_date", "Sampling date:",
-                                                             c("all dates" = "")),
                                                  radioButtons("qc_drop", "Libraries excluded for too few reads:",
                                                               c("keep them in view" = "keep",
                                                                 "hide them" = "hide")),
@@ -138,7 +165,7 @@ ui <- page_fluid(
                                              fig_card("Sequencing depth per library", "qc_depth",
                                                       "460px",
                                                       footer = p(class = "small text-muted",
-                    "Bars: how many read pairs each library started with. Black outline: how many were left after the reads had been denoised and filtered, so the gap between a bar top and its outline is what that cleaning cost. Both panels keep the same library order, because one library id is one plot core that was read on both amplicons - which is how a core that worked well on one marker and badly on the other becomes visible. A library that falls under the dashed line cannot be rarefied to the shared depth and is left out of the diversity figures. Grey bars are the 2024 baseline libraries, which belong to neither farming arm. The ITS libraries span four orders of magnitude, which is what the logarithmic switch is for.")),
+                    "Bars: how many read pairs each library started with. Black outline: how many were left after the reads had been denoised and filtered, so the gap between a bar top and its outline is what that cleaning cost. A library that falls under the dashed line cannot be rarefied to the shared depth and is left out of the diversity figures. Grey bars are the 2024 baseline libraries, which belong to neither farming arm. The ITS libraries span four orders of magnitude, which is what the logarithmic switch is for.")),
 
                                              fig_card("Yield per stage", "qc_yield", "400px",
                                                       footer = p(class = "small text-muted",
@@ -147,7 +174,7 @@ ui <- page_fluid(
                                              fig_card("Failed libraries and the shared depth",
                                                       "qc_failed", "400px",
                                                       footer = p(class = "small text-muted",
-                    "A library left with fewer reads than the shared depth cannot supply the subsample every library is drawn from, so it is excluded and carries no diversity numbers at all. Everything kept is then rarefied down to the depth of the thinnest library kept - so one very shallow library makes every other library shallower as well. Both amplicons are drawn even when only one of them has exclusions, so the legend always shows what is what. Switch to hiding the excluded libraries to see the depth of what remains: that is what every other part of the dashboard works from.")),
+                    "A library left with fewer reads than the shared depth cannot supply the subsample every library is drawn from, so it is excluded and carries no diversity numbers at all. Everything kept is then rarefied down to the depth of the thinnest library kept - so one very shallow library makes every other library shallower as well. Switch to hiding the excluded libraries to see the depth of what remains: that is what every other part of the dashboard works from.")),
 
                                              fig_card("Laboratory QC of the DNA extracts",
                                                       "qc_nanodrop", "460px",
@@ -198,34 +225,19 @@ ui <- page_fluid(
                     type = "pills",
                     tabPanel("Phyloseq",
 
-                        # Every card here reads the published ASV table through phyloseq, so each
-                        # carries its own amplicon (and, for the diversity card, its own metric)
-                        # beside it: the tree of one marker and the heatmap of the other are a
-                        # comparison a reader makes by looking at two cards at once.
-                        fig_row(list(
-                            selectInput("cmt_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS"))
-                        ), fig_card("Phylogeny of the most abundant ASVs", "community_tree",
-                                    "640px")),
+                        # Every card here reads the published ASV table through phyloseq at the
+                        # amplicon picked on the Choose libraries tab; only the diversity card
+                        # carries a control of its own (the metric).
+                        fig_card("Phylogeny of the most abundant ASVs", "community_tree",
+                                 "640px"),
+
+                        fig_card("Composition per library", "community_bar", "540px"),
+
+                        fig_card("Ordination of the libraries", "community_ord", "520px"),
+
+                        fig_card("Most abundant ASVs per library", "community_heat", "760px"),
 
                         fig_row(list(
-                            selectInput("cmb_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS"))
-                        ), fig_card("Composition per library", "community_bar", "540px")),
-
-                        fig_row(list(
-                            selectInput("cmo_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS"))
-                        ), fig_card("Ordination of the libraries", "community_ord", "520px")),
-
-                        fig_row(list(
-                            selectInput("cmh_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS"))
-                        ), fig_card("Most abundant ASVs per library", "community_heat", "760px")),
-
-                        fig_row(list(
-                            selectInput("cma_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("cma_metric", "Diversity metric:",
                                         c("Shannon", "Evenness", "Observed features",
                                           "Faith's PD"))
@@ -240,8 +252,6 @@ ui <- page_fluid(
                         # stay beside the plot they belong to. Notes go under the plots, not in them:
                         # a ggplot subtitle is one line and is cut off at the edge of a narrow card.
                         fig_row(list(
-                            selectInput("alb_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             checkboxGroupInput("alb_metrics", "Diversity metrics:",
                                                c("Shannon", "Evenness", "Observed features",
                                                  "Faith's PD"),
@@ -252,30 +262,22 @@ ui <- page_fluid(
                                           "sampling date" = "sampling_date",
                                           "covered crop" = "covered_crop",
                                           "block" = "block")),
-                            # "" is what utils.R reads as "no date filter"; server.R fills the list
-                            selectInput("alb_date", "Sampling date:", c("all dates" = "")),
                             checkboxInput("alb_points", "Show the individual libraries", TRUE)
                         ), fig_card("Alpha diversity per group", "al_box", "640px",
                                     footer = uiOutput("al_box_note"))),
 
                         fig_row(list(
-                            selectInput("alc_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             checkboxGroupInput("alc_metrics", "Diversity metrics:",
                                                c("Shannon", "Evenness", "Observed features",
                                                  "Faith's PD"),
                                                selected = c("Shannon", "Evenness",
-                                                            "Observed features", "Faith's PD")),
-                            selectInput("alc_date", "Sampling date:", c("all dates" = ""))
+                                                            "Observed features", "Faith's PD"))
                         ), fig_card("Mean with a 95% interval, per date and farming arm", "al_ci",
                                     "560px",
                                     footer = p(class = "small text-muted",
-                    "The same libraries as the panels beside them, shown as a mean with a 95% interval instead of a box. Each point is one date in one farming arm, which is the comparison the farming question is actually made on - so picking a date in this rail narrows these points to that one, while the box plots keep both. The n beside a point says how many libraries its mean rests on."))),
+                    "The published date x farming-arm cells - the comparison the farming question is actually made on - narrowed to the dates and arms among the selected cores. The n beside a point and its interval are the published whole-design values, not what is in view."))),
 
-                        fig_row(list(
-                            selectInput("alh_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS"))
-                        ), card(
+                        card(
                             card_header("Every alpha test published for this data",
                                         downloadButton("al_tests_csv", "Download the tests (CSV)")),
                             # fillable = FALSE: a plot and a table under it stack at their own
@@ -285,11 +287,9 @@ ui <- page_fluid(
                             card_footer(p(class = "small text-muted",
                     "Each square answers one question: do these groups differ on this metric? Green means no clear difference was found, red means a clear one was, and the number in the square - the p-value - says how sure that is. So the deep green in a column is not a statement about colour or about sampling: it is a scale of certainty only. The table underneath lists the same tests with the number of libraries behind each one, the size of the difference and a note on what the p-value is worth.")),
                             full_screen = TRUE
-                        )),
+                        ),
 
                         fig_row(list(
-                            selectInput("alr_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             checkboxGroupInput("alr_metrics", "Diversity metrics:",
                                                c("Shannon", "Evenness", "Observed features",
                                                  "Faith's PD"),
@@ -298,79 +298,59 @@ ui <- page_fluid(
                             selectInput("alr_group", "Group the curves by:",
                                         c("sampling date" = "sampling_date",
                                           "farming arm" = "farming_practices")),
-                            checkboxInput("alr_band", "Band: +/- 1 SD over the iterations", TRUE),
-                            selectInput("alr_date", "Sampling date:", c("all dates" = ""))
+                            checkboxInput("alr_band", "Band: +/- 1 SD over the iterations", TRUE)
                         ), fig_card("Rarefaction curves: how complete the picture is", "al_rare",
                                     "640px",
                                     footer = p(class = "small text-muted",
                     "How complete the picture is at a given depth. Each line is built by taking repeated subsamples of growing size from the libraries of a group and measuring every subsample; the shaded band is the usual spread of those values. Read the shape and not the height: a line that is still rising where the dashed line stands means that metric still counts how deeply the libraries were read as much as how varied the soil is, so richness comparisons at that depth come with a caveat. Faith's PD exists for 16S only, because the ITS tree published here covers too few ASVs to measure a branch length over."))),
 
-                        fig_row(list(
-                            selectInput("als_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("als_date", "Sampling date:", c("all dates" = ""))
-                        ), fig_card("Richness against Shannon", "al_scatter", "620px",
+                        fig_card("Richness against Shannon", "al_scatter", "620px",
                                     footer = p(class = "small text-muted",
-                    "One dot per library, grouped by the crop that grew there, because the crop decides how much of a sample falls to a handful of dominant ASVs. Inside a panel the two metrics lie close to a single line: for these libraries observed features (how many kinds) and Shannon (how evenly they are spread) are very nearly the same measurement, so a difference found in one is not separate evidence in the other. Seven of the eight crop groups were sampled on one date only, so a crop here is mostly also a date. The dashed lines only follow the dots of their own panel and carry no uncertainty band."))),
+                    "One dot per library, grouped by the crop that grew there, because the crop decides how much of a sample falls to a handful of dominant ASVs. Inside a panel the two metrics lie close to a single line: for these libraries observed features (how many kinds) and Shannon (how evenly they are spread) are very nearly the same measurement, so a difference found in one is not separate evidence in the other. Seven of the eight crop groups were sampled on one date only, so a crop here is mostly also a date. The dashed lines only follow the dots of their own panel and carry no uncertainty band.")),
 
-                        fig_row(list(
-                            selectInput("alx_date", "Sampling date:", c("all dates" = ""))
-                        ), fig_card("Bacterial and fungal diversity side by side", "al_cross",
+                        fig_card("Bacterial and fungal diversity side by side", "al_cross",
                                     "420px",
                                     footer = p(class = "small text-muted",
-                    "Shannon of the 16S and ITS libraries of the same farming arms. Each panel is one amplicon and holds one box per farming arm beside the others, and both panels share one Shannon scale. This is the one figure that always shows both amplicons together, because its whole point is the gap between them - filtering to a single amplicon would remove it. Do not compare that gap with a difference between arms: the two markers were read, filtered and truncated differently, so their levels differ for technical reasons. What does carry over from one to the other is the shape of the spread within an amplicon.")))
+                    "Shannon of the 16S and ITS libraries of the selected cores - this figure always draws both markers, because its whole point is the gap between them, so the amplicon switch above does not apply to it. Each panel is one amplicon and holds one box per farming arm beside the others, and both panels share one Shannon scale. Do not compare that gap with a difference between arms: the two markers were read, filtered and truncated differently, so their levels differ for technical reasons. What does carry over from one to the other is the shape of the spread within an amplicon."))
                     ),
 
                     tabPanel("Species overview",
 
                         fig_row(list(
-                            selectInput("tsk_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             sliderInput("tsk_top", "Top taxa:", 5, 60, 25, step = 5)
                         ), fig_card("Taxonomy flows, % of the reads of the selection", "tax_sankey",
                                     "720px", kind = "plotly")),
 
                         fig_row(list(
-                            selectInput("tpi_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("tpi_sample", "Library:", "all"),
                             sliderInput("tpi_top", "Top taxa:", 5, 60, 25, step = 5)
-                        ), fig_card("Composition of one library", "tax_pie", "460px",
+                        ), fig_card("Composition of the selection", "tax_pie", "460px",
                                     kind = "plotly"))
                     ),
 
                     tabPanel("Taxonomy",
 
-                        # The dashboard's copy of pipeline/30_taxonomy.R. The pipeline draws one PNG
-                        # per amplicon and rank; every card here carries its own rank, its own number
-                        # of named taxa and its own date, on top of the library selection from the
-                        # Choose libraries tab. Not every card can be filtered: the pooled, prevalence
-                        # and resolution tables are published once per amplicon, and their rails say
-                        # so, because a filter that moves nothing is worse than no filter.
+                        # The dashboard's copy of pipeline/30_taxonomy.R: every card draws the
+                        # libraries picked on the Choose libraries tab at the chosen amplicon, and
+                        # carries its own rank and its own number of named taxa. The pooled,
+                        # prevalence and resolution figures are published once per amplicon, and
+                        # their rails say so, because a filter that moves nothing is worse than no
+                        # filter.
                         fig_row(list(
-                            selectInput("txst_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txst_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum")),
-                            sliderInput("txst_top", "Taxa kept by name:", 5, 40, 12, step = 1),
-                            selectInput("txst_date", "Sampling date:", c("all dates" = ""))
+                            sliderInput("txst_top", "Taxa kept by name:", 5, 40, 12, step = 1)
                         ), fig_card("Composition per library", "tx_stack", "900px",
                                     footer = uiOutput("tx_stack_note"))),
 
                         fig_row(list(
-                            selectInput("txhe_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txhe_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum")),
-                            sliderInput("txhe_top", "Taxa as rows:", 5, 50, 30, step = 5),
-                            selectInput("txhe_date", "Sampling date:", c("all dates" = ""))
+                            sliderInput("txhe_top", "Taxa as rows:", 5, 50, 30, step = 5)
                         ), fig_card("The most abundant taxa over the libraries", "tx_heat", "820px",
                                     footer = p(class = "small text-muted",
                     "One tile is the read share of one taxon in one library, on a logarithmic colour ramp - so a pale tile is a small share and not nothing, and a blank tile is a taxon with no read at all in that library, which says something about that library's depth rather than about the soil. The libraries keep the field's own order and each strip holds one farming arm, so a vertical band that runs straight through every library is a taxon that does not care how the field is farmed."))),
 
                         fig_row(list(
-                            selectInput("txpr_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txpr_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum")),
                             sliderInput("txpr_label", "Taxa labelled:", 0, 25, 12, step = 1)
@@ -378,20 +358,13 @@ ui <- page_fluid(
                                     footer = p(class = "small text-muted",
                     "Detection frequency against mean relative abundance for every taxon of this amplicon, the most abundant labelled. Taxa that are present in nearly every library but rarely abundant drive most composition tests, because a change in something that is everywhere is a change in the community; the ones in the upper right are the ones a dashboard should show first. Marker size is total reads and is never a farming arm. The whole published table is drawn, so no filter applies here either."))),
 
-                        fig_row(list(
-                            selectInput("txri_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
-                            selectInput("txri_date", "Sampling date:", c("all dates" = ""))
-                        ), fig_card("Genus richness per library", "tx_richness", "460px",
+                        fig_card("Genus richness per library", "tx_richness", "460px",
                                     footer = p(class = "small text-muted",
-                    "How many genera had at least one read in a library, by arm and sampling date. It is counted before the libraries were rarefied to one shared depth, so a deeper-sequenced library sees more genera: read the rarefied observed features on the alpha diversity tab before reading a richness difference out of this figure. Grey is the 2024 baseline, which belongs to neither farming arm."))),
+                    "How many genera had at least one read in a library, by arm and sampling date. It is counted before the libraries were rarefied to one shared depth, so a deeper-sequenced library sees more genera: read the rarefied observed features on the alpha diversity tab before reading a richness difference out of this figure. Grey is the 2024 baseline, which belongs to neither farming arm.")),
 
-                        fig_row(list(
-                            selectInput("txsp_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S"))
-                        ), fig_card("The most abundant fungal species", "tx_species", "620px",
+                        fig_card("The most abundant fungal species", "tx_species", "620px",
                                     footer = p(class = "small text-muted",
-                    "Species-level read counts for the fungal marker only: the bacterial reference names no taxon below genus. A name with an (indet.) suffix is a UNITE placeholder, and 'sp' and 'Incertae sedis' names count as unresolved, so most fungal lineages stop at genus or at an unnamed hypothesis - a species bar here is a claim about a sequence, not about a known fungus. Bar colours are families; a grey bar is a species UNITE gives no family for."))),
+                    "Species-level read counts for the fungal marker only - this card needs ITS on the Choose libraries tab, because the bacterial reference names no taxon below genus. A name with an (indet.) suffix is a UNITE placeholder, and 'sp' and 'Incertae sedis' names count as unresolved, so most fungal lineages stop at genus or at an unnamed hypothesis - a species bar here is a claim about a sequence, not about a known fungus. Bar colours are families; a grey bar is a species UNITE gives no family for.")),
 
                         fig_row(list(
                             p(class = "small text-muted",
@@ -403,8 +376,6 @@ ui <- page_fluid(
                     "How many taxa carry a label at each rank, coloured by the deepest rank that lineage actually reaches - the colours say nothing about farming and are not the arm colours. Both markers are always drawn, because the comparison between them is the point: much of the fungal material resolves only to family, order or an unnamed UNITE hypothesis, which is why the composition figures are read at genus or family and not at species."))),
 
                         fig_row(list(
-                            selectInput("txta_amp", "Amplicon:",
-                                        c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                             selectInput("txta_rank", "Taxonomic rank:",
                                         c("genus", "family", "order", "class", "phylum"))
                         ), card(
@@ -425,8 +396,6 @@ ui <- page_fluid(
                         # is a choice a reader makes next to each figure. 16S has no genus at adjusted
                         # p < 0.05 in this run, and the cards that would draw an empty figure say so.
                         fig_row(list(
-                            selectInput("davo_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("davo_unit", "Counting unit:",
                                         c("plot x date units (independent)" = "unit",
                                           "libraries (both cores counted)" = "sample")),
@@ -437,8 +406,6 @@ ui <- page_fluid(
                     "Each point is one genus. The horizontal position is the apeglm-shrunk log2 fold change, which is the size to report, and the height is the evidence against there being no difference at all. The grey tick beside a point is the unshrunk estimate - the number the p-value is actually computed from - drawn only where the two differ by more than 0.05 log2. Shrinkage is adaptive: a genus the data can resolve keeps its change, a genus they cannot is pulled towards zero. Only the smallest adjusted p-values are labelled. Vermillion means flagged and is never a farming arm, and where no genus clears the bar every point is drawn in one grey, because there is no flag left to show."))),
 
                         fig_row(list(
-                            selectInput("dama_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("dama_unit", "Counting unit:",
                                         c("plot x date units (independent)" = "unit",
                                           "libraries (both cores counted)" = "sample"))
@@ -447,8 +414,6 @@ ui <- page_fluid(
                     "The same genera against how abundant they were. Genera below the abundance filter of the model were dropped before testing, which is what keeps the low-count fan out of the significant list, and the table at the bottom of this tab names the filter each dropped genus fell to. The shrunk estimate is deliberately tight at low counts: a genus seen in two units cannot be resolved, and its unshrunk value is the tick in the volcano."))),
 
                         fig_row(list(
-                            selectInput("daba_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("daba_unit", "Counting unit:",
                                         c("plot x date units (independent)" = "unit",
                                           "libraries (both cores counted)" = "sample"))
@@ -458,8 +423,6 @@ ui <- page_fluid(
                     "The genera that cleared adjusted p < 0.05, with the model holding sampling date and block fixed. The bar is the shrunk effect. The open ring and its whisker are the unshrunk estimate and its 95% interval, drawn around the ring on purpose: the standard error published with the row belongs to the unshrunk estimate, so an interval around a shrunk bar would be an interval around nothing. The thin grey line between ring and bar end is what shrinkage took off. A whisker that crosses zero while the bar does not means the two estimators disagree and the genus is indicative only. Where the whole set has been shrunk to about zero, the marks show the unshrunk values instead and the spread in the picture is shrinkage doing its work. Colour is the arm the genus is higher in. Check the volcano before quoting a genus."))),
 
                         fig_row(list(
-                            selectInput("daam_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("daam_unit", "Counting unit:",
                                         c("plot x date units (independent)" = "unit",
                                           "libraries (both cores counted)" = "sample"))
@@ -468,17 +431,12 @@ ui <- page_fluid(
                                     footer = p(class = "small text-muted",
                     "Mean normalised counts of the same genera in each arm. Read the size of the bar before the size of the ratio: a genus present in one unit only will show a large fold change on a small count. The two panels keep their own axis scales, so bars of equal height in the two panels are not equal counts. The 2024 baseline is not part of this comparison, because it has no farming arm."))),
 
-                        fig_row(list(
-                            selectInput("daut_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S"))
-                        ), fig_card("The two counting units compared", "da_unit_vs_sample",
+                        fig_card("The two counting units compared", "da_unit_vs_sample",
                                     "520px",
                                     footer = p(class = "small text-muted",
-                    "The same model run twice, on independent plot x date units and on libraries. They usually agree on size and direction; the library-level run reaches significance more often because the two cores of one plot are then counted twice, which is why the unit-level column is the headline of this database. Where no genus is significant at unit level the points are drawn in one grey and the figure shows only how closely the two units track each other."))),
-                    
+                    "The same model run twice, on independent plot x date units and on libraries. They usually agree on size and direction; the library-level run reaches significance more often because the two cores of one plot are then counted twice, which is why the unit-level column is the headline of this database. Where no genus is significant at unit level the points are drawn in one grey and the figure shows only how closely the two units track each other.")),
+
                         fig_row(list(
-                            selectInput("dain_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             sliderInput("dain_top", "Bars per arm:", 2, 10, 6, step = 1)
                         ), fig_card("Genera faithful to one farming arm", "da_indicators",
                                     "700px",
@@ -486,8 +444,6 @@ ui <- page_fluid(
                     "IndVal.g per genus, coloured by the arm it indicates. The value is high only when a genus is both comparatively abundant in that arm and found in most of that arm's plot x date units, so it is a different claim from a fold change - and it survives when no fold change clears the multiple-testing threshold. The two panels permute the practice labels differently, within a sampling date and within a block, which is the difference between 'this genus separates the arms however you slice the trial' and 'it separates them inside a block, where date and place are held'. The p-values stand next to the bars because with a handful of units the resolution floor is part of the reading: a p at the floor means the genus beat every arrangement the restriction allows, and a p just above it may mean only that the trial is small. A shorter bar list is the slider in this rail, not an arm without indicators."))),
 
                         fig_row(list(
-                            selectInput("dat_amp", "Amplicon:",
-                                        c("ITS (fungi)" = "ITS", "16S (bacteria)" = "16S")),
                             selectInput("dat_unit", "Counting unit:",
                                         c("plot x date units (independent)" = "unit",
                                           "libraries (both cores counted)" = "sample"))
@@ -508,8 +464,6 @@ ui <- page_fluid(
             # beta_tests (PERMANOVA / PERMDISP per factor and distance) and beta_partition (the
             # adjusted R2 of each factor in the redundancy analysis, permuted within block or date).
             fig_row(list(
-                selectInput("cor_amp", "Amplicon:",
-                            c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                 selectInput("cor_test", "Test:",
                             c("PERMANOVA (location)" = "PERMANOVA",
                               "PERMDISP (spread)" = "PERMDISP"))
@@ -519,8 +473,6 @@ ui <- page_fluid(
                 "Each cell is one p-value for that factor at that distance: a low (red) p means the communities of the groups sit apart, a high (green) one means no difference was found. Hover for the test statistic and n, and switch to PERMDISP to check whether a low PERMANOVA p is a shift in location or only a difference in spread."))),
 
             fig_row(list(
-                selectInput("corp_amp", "Amplicon:",
-                            c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                 # the choices repeat COR_MODELS and COR_SCHEMES of inst/utils.R: ui.R is read
                 # before utils.R is sourced (see the note at the top of this file)
                 selectInput("corp_model", "Model:",
