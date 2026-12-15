@@ -8,14 +8,14 @@ library(DBI)
 library(data.table)
 
 # ---- The published tables ---------------------------------------------------------------
-# pipeline/run.R writes pipeline/out/database.db and pipeline/composition.R writes the pie
+# The pipeline writes pipeline/out/database.db and pipeline/composition.R writes the pie
 # table next to its figures. Those stay in the pipeline repo: KCBBE_DIR points at its root, or it
 # is found by name next to this checkout.
 
 TAX_RANKS <- c("kingdom", "phylum", "class", "order", "family", "genus")
 TAX_RANK_COLOURS <- c("#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2", "#937860", "#DA8BC3")
 
-# One colour per farming arm, as pipeline/plots_theme.R fixes them across the figures.
+# One colour per farming practice, as pipeline/plots_theme.R fixes them across the figures.
 FARM_LEVELS <- c("conventional", "regenerative", "2024 baseline")
 FARM_COLOURS <- c(conventional = "#0072B2", regenerative = "#009E73", "2024 baseline" = "#b0b7bd")
 FARM_SHAPES <- c(conventional = 16, regenerative = 17, "2024 baseline" = 1)
@@ -86,15 +86,15 @@ sql <- function(stmt, params = NULL) {
     as.data.table(dbGetQuery(db_con(), stmt, params = params))
 }
 
-#' A farming arm as a factor, the 2024 baseline named as what it is.
-farm_arm <- function(x) factor(fifelse(nzchar(x), x, "2024 baseline"), levels = FARM_LEVELS)
+#' A farming practice as a factor, the 2024 baseline named as what it is.
+farm_practice <- function(x) factor(fifelse(nzchar(x), x, "2024 baseline"), levels = FARM_LEVELS)
 
-#' Every published library with its arm: the catalogue the landing tab's pickers draw from, and
+#' Every published library with its practice: the catalogue the landing tab's pickers draw from, and
 #' the shape the cohort they return has (the filters below keep on amplicon x sample_id, because
 #' one library id is one plot core read on both amplicons).
 all_libs <- function() {
     d <- sql("SELECT amplicon, sample_id, farming_practices, sampling_date FROM samples")
-    d[, arm := farm_arm(farming_practices)]
+    d[, practice := farm_practice(farming_practices)]
     d[order(amplicon, sampling_date, sample_id)]
 }
 
@@ -233,7 +233,7 @@ ps_real <- local({
                                           " covered_crop, plot_date_unit FROM samples WHERE amplicon = ?",
                                           " ORDER BY sampling_date, sample_id"), list(amp)))
             rownames(s) <- s$sample_id
-            s$arm <- farm_arm(s$farming_practices)
+            s$practice <- farm_practice(s$farming_practices)
             # only libraries present in the feature table: a name in samples but absent from the
             # tsv would become an all-NA column and fail the figures downstream with an obscure error
             libs <- intersect(rownames(s), colnames(otu))
@@ -254,7 +254,7 @@ ps_real <- local({
 tree_plot <- function(amp, top = TREE_TOP) {
     p <- ps_real(amp)
     p <- phyloseq::prune_taxa(head(names(sort(phyloseq::taxa_sums(p), TRUE)), top), p)
-    phyloseq::plot_tree(p, color = "Phylum", shape = "arm", size = "abundance",
+    phyloseq::plot_tree(p, color = "Phylum", shape = "practice", size = "abundance",
                         title = sprintf("%s: %d most abundant ASVs", amp, top)) +
         ggplot2::scale_shape_manual(values = FARM_SHAPES, name = NULL, drop = FALSE)
 }
@@ -277,7 +277,7 @@ bar_plot <- function(amp, cohort = NULL) {
                                   " ORDER BY sampling_date, sample_id"), list(amp)))
     rownames(s) <- s$sample_id
     s <- s[intersect(rownames(s), colnames(m)), ]   # a library with no published row is not a bar
-    s$arm <- farm_arm(s$farming_practices)
+    s$practice <- farm_practice(s$farming_practices)
     p <- phyloseq::merge_phyloseq(
         phyloseq::otu_table(m[, rownames(s), drop = FALSE], taxa_are_rows = TRUE),
         phyloseq::tax_table(matrix(wide$taxon, ncol = 1L, dimnames = list(wide$taxon, "Phylum"))),
@@ -303,15 +303,15 @@ ord_plot <- function(amp, cohort = NULL) {
                       " AND distance = (SELECT primary_distance FROM samples WHERE amplicon = ? LIMIT 1)"),
                list(amp, amp))
     axis_lab <- function(i) sprintf("PC%d (%.1f%%)", i, var$var_explained[var$axis == i])
-    o[, arm := farm_arm(farming_practices)]
-    ggplot(o, aes(pc1, pc2, colour = arm, shape = sampling_date)) + geom_point(size = 3) +
+    o[, practice := farm_practice(farming_practices)]
+    ggplot(o, aes(pc1, pc2, colour = practice, shape = sampling_date)) + geom_point(size = 3) +
         scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
         labs(x = axis_lab(1L), y = axis_lab(2L), shape = "sampling date",
              title = sprintf("%s: libraries, %s", amp, unique(o$primary_distance))) +
         theme_bw()
 }
 
-#' The most abundant ASVs over the libraries, in date order with the arm in the column label, so
+#' The most abundant ASVs over the libraries, in date order with the practice in the column label, so
 #' which ASVs carry which library is readable. ASV names are left off: 250 hashes nobody can read.
 #' Glomming to genus first is not an option here, that alone costs ten seconds.
 heat_plot <- function(amp, top = HEAT_TOP, cohort = NULL) {
@@ -326,13 +326,13 @@ heat_plot <- function(amp, top = HEAT_TOP, cohort = NULL) {
     shiny::validate(shiny::need(phyloseq::nsamples(p) > 1,
         "The heatmap needs at least two libraries - the current selection has fewer."))
     p <- phyloseq::prune_taxa(head(names(sort(phyloseq::taxa_sums(p), TRUE)), top), p)
-    phyloseq::plot_heatmap(p, sample.label = "arm", sample.order = phyloseq::sample_names(p),
+    phyloseq::plot_heatmap(p, sample.label = "practice", sample.order = phyloseq::sample_names(p),
                            title = sprintf("%s: %d most abundant ASVs", amp, top)) +
         ggplot2::labs(y = "ASV") +
         ggplot2::theme(axis.text.y = ggplot2::element_blank())
 }
 
-#' One published alpha metric, one point per library, one box per sampling date and arm.
+#' One published alpha metric, one point per library, one box per sampling date and practice.
 alpha_plot <- function(amp, metric, cohort = NULL) {
     label <- if (metric %in% names(ALPHA_METRICS)) metric else names(ALPHA_METRICS)[1]
     s <- sql(sprintf(paste0("SELECT sample_id, sampling_date, farming_practices, %s AS value",
@@ -343,9 +343,9 @@ alpha_plot <- function(amp, metric, cohort = NULL) {
     s <- s[!is.na(value)]
     shiny::validate(shiny::need(nrow(s) > 0,
                         sprintf("%s publishes no %s", amp, label)))
-    s[, arm := farm_arm(farming_practices)]
-    s[, cell := interaction(sampling_date, arm, sep = " \u00b7 ", drop = TRUE)]
-    ggplot(s, aes(cell, value, colour = arm, shape = arm)) +
+    s[, practice := farm_practice(farming_practices)]
+    s[, cell := interaction(sampling_date, practice, sep = " \u00b7 ", drop = TRUE)]
+    ggplot(s, aes(cell, value, colour = practice, shape = practice)) +
         geom_boxplot(fill = NA, outlier.shape = NA) + geom_jitter(width = 0.12, size = 1.8) +
         scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
         scale_shape_manual(values = FARM_SHAPES, name = NULL, drop = FALSE) +
@@ -357,13 +357,13 @@ alpha_plot <- function(amp, metric, cohort = NULL) {
 # The dashboard half of the pipeline's overview: how the libraries were made and where they
 # failed. pipeline/00_overview.R draws the same figures once, for the manuscript and its figure
 # audit; these rebuild them here from the published tables rather than from those PNGs, so the
-# reader can put one amplicon, one arm or one sampling date in the picture and still be reading
+# reader can put one amplicon, one practice or one sampling date in the picture and still be reading
 # numbers off the same run. The two stay in step through pipeline/out/database.db, which is
-# why a rerun of Rscript pipeline/run.R is all this tab ever needs.
+# why a rerun of the pipeline is all this tab ever needs.
 #
-# Two colour rules carry over from pipeline/plots_theme.R: the farming arms keep the blue and
+# Two colour rules carry over from pipeline/plots_theme.R: the farming practices keep the blue and
 # green they have in every other figure of this dashboard, and vermillion means flagged and never
-# an arm. The step palettes belong to their own legends and say nothing about farming.
+# a practice. The step palettes belong to their own legends and say nothing about farming.
 #
 # What a figure means goes in the card under it (inst/ui.R) rather than in a plot caption: a
 # caption cannot wrap, so a long one is cut off at the right edge of a narrow card.
@@ -444,7 +444,7 @@ qc_rows <- function(amp = "both", cohort = NULL, keep_failed = TRUE) {
     if (!is.null(cohort) && nrow(cohort))
         x <- x[paste(amplicon, sample_id) %in% cohort_key(cohort)]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
-    x[, arm := farm_arm(farming_practices)]
+    x[, practice := farm_practice(farming_practices)]
     x[, failed := as.integer(excluded_as_outlier)]
     x[is.na(failed), failed := 0L]
     if (!keep_failed) x <- x[failed == 0L]
@@ -515,7 +515,7 @@ depth_plot <- function(x, log_y = FALSE, sort = "depth") {
     }
     d[, lab := factor(sample_id, levels = unique(sample_id))]
     rd <- qc_depth_used(d)
-    p <- ggplot(d, aes(lab, raw_reads / 1000, fill = arm)) +
+    p <- ggplot(d, aes(lab, raw_reads / 1000, fill = practice)) +
         geom_col() +
         geom_col(aes(y = reads_filtered / 1000), fill = NA, colour = "black", linewidth = 0.2) +
         geom_hline(data = rd, aes(yintercept = depth / 1000, linetype = "rarefied to here"),
@@ -609,7 +609,7 @@ nanodrop_plot <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT)
         annotate("rect", xmin = band[1L], xmax = band[2L], ymin = -Inf, ymax = Inf,
                  fill = "#009E73", alpha = 0.07) +
         geom_hline(yintercept = a230_min, linetype = 2, colour = "grey25", linewidth = 0.4) +
-        geom_point(aes(colour = arm, shape = sample_type, size = gDNA_concentration),
+        geom_point(aes(colour = practice, shape = sample_type, size = gDNA_concentration),
                    alpha = 0.85) +
         scale_colour_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
         scale_shape_manual(values = c(baseline_2024 = 1, survey_2025 = 16),
@@ -675,7 +675,7 @@ qc_flags <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
         data.table(amplicon = character(), sample_id = character(), flags = character(),
                    severity = character(), detail = character())
     }
-    out <- merge(d[, .(amplicon, sample_id, sampling_date, arm = as.character(arm), raw_reads,
+    out <- merge(d[, .(amplicon, sample_id, sampling_date, practice = as.character(practice), raw_reads,
                        reads_filtered, pct_filtered, rarefied_at, A260_A280, A260_A230)],
                  fl, by = c("amplicon", "sample_id"), all.x = TRUE)
     out[is.na(severity), `:=`(severity = "passed", flags = "-", detail = "-")]
@@ -865,7 +865,7 @@ qc_metrics <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 # rarefaction) and let the reader pick the amplicon, the metrics, the grouping and the dates
 # instead of opening one PNG per combination.
 #
-# The colour rule carries over: the farming arms are the blue and green of every other figure, the
+# The colour rule carries over: the farming practices are the blue and green of every other figure, the
 # sampling dates are the grey-amber-magenta of pipeline/plots_theme.R, and the red-yellow-green of
 # the p-value heatmap belongs to that heatmap alone - green there is a high p, not regenerative.
 
@@ -873,7 +873,7 @@ qc_metrics <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 # step 10 never tested (so its panel simply carries no p-values).
 ALPHA_VARS <- c("farming practice" = "farming_practices", "sampling date" = "sampling_date",
                 "covered crop" = "covered_crop", "block" = "block")
-ALPHA_RARE_VARS <- c("sampling date" = "sampling_date", "farming arm" = "farming_practices")
+ALPHA_RARE_VARS <- c("sampling date" = "sampling_date", "farming practice" = "farming_practices")
 # The pipeline's own date palette; a date outside it gets a colour from a ramp rather than grey, so
 # a new sampling season cannot silently turn into a "missing" group.
 ALPHA_DATE_COLOURS <- c(`2024-08-05` = "#8a8f94", `2025-04-09` = "#e69f00",
@@ -907,7 +907,7 @@ alpha_date_values <- function(lv) {
     out
 }
 
-#' The fill (or colour) scale a grouping variable deserves: the arm keeps the dashboard's blue and
+#' The fill (or colour) scale a grouping variable deserves: the practice keeps the dashboard's blue and
 #' green, the dates keep the pipeline's palette, anything else gets a hue scale of its own.
 alpha_scale <- function(var, aesthetic = "fill", lv = character(), ...) {
     ae <- if (identical(aesthetic, "colour")) "colour" else "fill"
@@ -939,11 +939,11 @@ alpha_rows <- function(amp = "16S", metrics = unname(ALPHA_METRICS), cohort = NU
     if (!is.null(cohort) && nrow(cohort))
         x <- x[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
-    x[, arm := farm_arm(farming_practices)]
+    x[, practice := farm_practice(farming_practices)]
     # the metrics are a mix of integer and double: coerce so melt cannot silently make them all one
     x[, (cols) := lapply(.SD, as.numeric), .SDcols = cols]
     long <- data.table::melt(
-        x, id.vars = c("sample_id", "sampling_date", "year", "arm", "farming_practices",
+        x, id.vars = c("sample_id", "sampling_date", "year", "practice", "farming_practices",
                        "covered_crop", "block"),
         measure.vars = cols, variable.name = "metric", value.name = "value")
     long <- long[!is.na(value)]
@@ -968,7 +968,7 @@ alpha_depth_used <- function(amp) {
 #' Alpha diversity per group, one free-scaled panel per metric: the figure family that carries
 #' alpha_farming_practices_16S.png and its eleven siblings.
 alpha_box_plot <- function(x, amp = "16S", var = "farming_practices", points = TRUE) {
-    g <- if (identical(var, "farming_practices")) "arm" else var
+    g <- if (identical(var, "farming_practices")) "practice" else var
     shiny::validate(shiny::need(g %in% names(x), "That grouping is not published for these libraries."))
     d <- copy(x)[, grp := as.character(get(g))]
     d[is.na(grp) | !nzchar(grp), grp := "none (2024 baseline)"]
@@ -1053,20 +1053,20 @@ alpha_ci_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), cohort =
                             " WHERE amplicon = ? AND scope = 'date_farming' AND metric IN (%s)"),
                      paste(rep("?", length(cols)), collapse = ", ")),
                c(list(amp), as.list(cols)))
-    # the cells are published for the whole design; the selection picks which dates x arms show
+    # the cells are published for the whole design; the selection picks which dates x practices show
     if (!is.null(cohort) && nrow(cohort))
         d <- d[substr(scope_id, 1L, 10L) %in% unique(cohort$sampling_date) &
-               farm_arm(sub(".* \\| ", "", scope_id)) %in% unique(cohort$arm)]
+               farm_practice(sub(".* \\| ", "", scope_id)) %in% unique(cohort$practice)]
     shiny::validate(shiny::need(nrow(d) > 0,
-                                "No published date x farming cell matches the dates and arms of the cores in view."))
-    d[, arm := farm_arm(sub(".* \\| ", "", scope_id))]
+                                "No published date x farming cell matches the dates and practices of the cores in view."))
+    d[, practice := farm_practice(sub(".* \\| ", "", scope_id))]
     d[, date := substr(scope_id, 1L, 10L)]
     lv_met <- alpha_metric_lab(cols)
     d[, metric := factor(alpha_metric_lab(metric),
                          levels = lv_met[lv_met %in% alpha_metric_lab(d$metric)])]
-    setorder(d, date, arm)
+    setorder(d, date, practice)
     d[, cell := factor(scope_id, levels = unique(scope_id))]
-    ggplot(d, aes(cell, mean, colour = arm, group = arm)) +
+    ggplot(d, aes(cell, mean, colour = practice, group = practice)) +
         geom_pointrange(aes(ymin = ci_low, ymax = ci_high),
                         position = position_dodge(width = 0.2), linewidth = 0.9) +
         geom_text(aes(y = ci_high, label = sprintf(" n%d", n)), hjust = 0, vjust = 1.1,
@@ -1074,9 +1074,9 @@ alpha_ci_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), cohort =
         facet_wrap(~ metric, scales = "free_y", ncol = 2) +
         alpha_scale("farming_practices", "colour", guide = "none") +
         scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
-        labs(x = "date | farming arm", y = "mean with a 95% interval",
-             title = sprintf("Alpha diversity per date and farming arm - %s", amp),
-             subtitle = "one point per published date x arm cell; n and interval are the published values for the whole design") +
+        labs(x = "date | farming practice", y = "mean with a 95% interval",
+             title = sprintf("Alpha diversity per date and farming practice - %s", amp),
+             subtitle = "one point per published date x practice cell; n and interval are the published values for the whole design") +
         qc_theme()
 }
 
@@ -1097,7 +1097,7 @@ alpha_rare_plot <- function(amp = "16S", metrics = unname(ALPHA_METRICS), var = 
     shiny::validate(shiny::need(nrow(r) > 0, "No rarefaction draws are published for this selection."))
     if (identical(var, "farming_practices")) {
         r <- r[nzchar(grp)]
-        r[, grp := as.character(farm_arm(grp))]
+        r[, grp := as.character(farm_practice(grp))]
         r[, grp := factor(grp, levels = intersect(FARM_LEVELS, unique(grp)))]
     } else {
         r[, grp := factor(grp)]
@@ -1142,10 +1142,10 @@ alpha_scatter_plot <- function(amp = "16S", cohort = NULL) {
     if (!is.null(cohort) && nrow(cohort))
         d <- d[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(d) > 0, "No library in view carries both metrics."))
-    d[, arm := farm_arm(farming_practices)]
+    d[, practice := farm_practice(farming_practices)]
     d[, crop := fifelse(is.na(covered_crop) | !nzchar(covered_crop), "no crop (2024 baseline)",
                         covered_crop)]
-    ggplot(d, aes(observed_features, shannon, colour = arm)) +
+    ggplot(d, aes(observed_features, shannon, colour = practice)) +
         geom_point(size = 2.4, alpha = 0.85) +
         geom_smooth(method = "lm", formula = "y ~ x", se = FALSE, linetype = 2,
                     colour = "grey40", linewidth = 0.6) +
@@ -1159,24 +1159,24 @@ alpha_scatter_plot <- function(amp = "16S", cohort = NULL) {
 }
 
 #' The one figure that puts both amplicons in one picture - deliberately not filtered by amplicon,
-#' because its whole point is the comparison. A panel per amplicon, the farming arms side by side
-#' within it, so arms are compared inside an amplicon and never across the dividing line.
+#' because its whole point is the comparison. A panel per amplicon, the farming practices side by side
+#' within it, so practices are compared inside an amplicon and never across the dividing line.
 alpha_cross_plot <- function(cohort = NULL) {
     d <- sql("SELECT amplicon, sample_id, farming_practices, shannon FROM samples WHERE shannon IS NOT NULL")
     if (!is.null(cohort) && nrow(cohort))
         d <- d[paste(amplicon, sample_id) %in% cohort_key(cohort)]
     shiny::validate(shiny::need(nrow(d) > 0, "No libraries carry a Shannon value in this selection."))
-    d[, arm := farm_arm(farming_practices)]
-    ggplot(d, aes(arm, shannon, fill = arm)) +
+    d[, practice := farm_practice(farming_practices)]
+    ggplot(d, aes(practice, shannon, fill = practice)) +
         geom_boxplot(outlier.shape = NA, alpha = 0.7) +
-        geom_jitter(aes(colour = arm), width = 0.13, size = 1, alpha = 0.55) +
+        geom_jitter(aes(colour = practice), width = 0.13, size = 1, alpha = 0.55) +
         facet_wrap(~ amplicon, ncol = 2) +
         scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd",
                           guide = "none") +
         scale_colour_manual(values = FARM_COLOURS, guide = "none", drop = FALSE) +
         labs(x = NULL, y = "Shannon (rarefied)",
              title = "Bacterial and fungal diversity side by side",
-             subtitle = sprintf("%d libraries; a panel per amplicon, the arms side by side; the amplicon choice above does not apply", nrow(d))) +
+             subtitle = sprintf("%d libraries; a panel per amplicon, the practices side by side; the amplicon choice above does not apply", nrow(d))) +
         qc_theme()
 }
 
@@ -1185,9 +1185,9 @@ alpha_cross_plot <- function(cohort = NULL) {
 # picks, how evenly it is spread over them, and how deep the names actually reach. pipeline/ keeps
 # its static PNG set for the manuscript and its figure audit; these rebuild the same figures from
 # the published tables (taxa, taxa_abundance, samples) so the reader can put one amplicon, one rank,
-# one arm or one sampling date in the picture instead of opening one PNG per combination.
+# one practice or one sampling date in the picture instead of opening one PNG per combination.
 #
-# The colour rule carries over from pipeline/plots_theme.R: the farming arms are the blue and green
+# The colour rule carries over from pipeline/plots_theme.R: the farming practices are the blue and green
 # every other figure here uses, and the taxon palette and the YlGnBu read-share ramp belong to their
 # own legends and say nothing about farming. What must not change from bar to bar is what a colour
 # means, which is why the taxa a figure names are picked over the whole figure and not per bar.
@@ -1284,9 +1284,9 @@ tx_top_cover <- function(d) {
             uniqueN(named$taxon), share)
 }
 
-#' The libraries a taxonomy figure draws, with the arm as a factor and the bars' own order.
+#' The libraries a taxonomy figure draws, with the practice as a factor and the bars' own order.
 #'
-#' The order is the field's: sampling date, then arm, then library id. The figures draw it reversed
+#' The order is the field's: sampling date, then practice, then library id. The figures draw it reversed
 #' so the first libraries land on the left, which is what the pipeline's PNGs do and what makes the
 #' two sets comparable tile for tile.
 tx_samples <- function(amp = "16S", cohort = NULL) {
@@ -1298,7 +1298,7 @@ tx_samples <- function(amp = "16S", cohort = NULL) {
     if (!is.null(cohort) && nrow(cohort))
         x <- x[sample_id %in% cohort$sample_id]
     shiny::validate(shiny::need(nrow(x) > 0, "No libraries match this selection."))
-    x[, arm := factor(as.character(farm_arm(farming_practices)), levels = FARM_LEVELS)]
+    x[, practice := factor(as.character(farm_practice(farming_practices)), levels = FARM_LEVELS)]
     x[is.na(covered_crop) | !nzchar(covered_crop), covered_crop := "no crop (2024 baseline)"]
     x[]
 }
@@ -1321,7 +1321,7 @@ tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = N
         shiny::validate(shiny::need(nrow(a) > 0, "No library in view has a published composition."))
         a <- tx_top_other(a, n = top, by = "sample_id", pick_by = character(0))
         cov <- tx_top_cover(a)
-        a <- merge(a, sm[, .(sample_id, arm, sampling_date, covered_crop, block)],
+        a <- merge(a, sm[, .(sample_id, practice, sampling_date, covered_crop, block)],
                    by = "sample_id", all = FALSE)
         a <- a[data.table(sample_id = rev(sm$sample_id), k = seq_len(nrow(sm))), on = "sample_id"][
               order(k)][, k := NULL]
@@ -1336,14 +1336,14 @@ tx_stack_data <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = N
 
 tx_named <- function(d) uniqueN(d[taxon != "other"]$taxon)
 
-#' Composition per library as stacked bars, one strip per farming arm: the figure that carries
+#' Composition per library as stacked bars, one strip per farming practice: the figure that carries
 #' stack_genus_per_sample_16S.png and its four siblings (rank and top-N are inputs here).
 tx_stack_plot <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = NULL) {
     g <- tx_stack_data(amp, rank, top, cohort)
     d <- g$d
     ggplot(d, aes(sample_id, pct, fill = taxon)) +
         geom_col(width = 0.9, colour = NA) +
-        facet_wrap(~ arm, ncol = 1, scales = "free_x") +
+        facet_wrap(~ practice, ncol = 1, scales = "free_x") +
         labs(x = NULL, y = "% of the library's reads", fill = rank,
              title = sprintf("%s composition per library - %s", cap_first(rank), amp),
              subtitle = sprintf("%d libraries; the %d most abundant %ss keep a colour of their own, the rest sits in one 'other' band",
@@ -1362,11 +1362,11 @@ tx_stack_note <- function(amp = "16S", rank = "genus", top = TX_TOPN, cohort = N
     d <- g$d
     paste(sprintf("Stacks of %d libraries at %s level: %s. ", uniqueN(d$sample_id), rank, g$cover),
           "The taxa that keep their name are the most abundant of the libraries in view, so a wider",
-          "top-N list, another arm or one date removed can move a band from 'other' into a named",
+          "top-N list, another practice or one date removed can move a band from 'other' into a named",
           "colour; within one view a colour is always the same taxon. A label ending in '(indet.)'",
           "is a genus the reference could not resolve, standing in for the family above it. Bars keep",
-          "the field's own order (date, then arm), and each strip draws only its own libraries, so a",
-          "strip with four baseline libraries has wider bars than an arm with twenty - the height of",
+          "the field's own order (date, then practice), and each strip draws only its own libraries, so a",
+          "strip with four baseline libraries has wider bars than a practice with twenty - the height of",
           "a band, not its width, is the comparison.")
 }
 
@@ -1381,14 +1381,14 @@ tx_heat_plot <- function(amp = "16S", rank = "genus", top = TX_HEAT_K, cohort = 
                     " WHERE amplicon = ? AND rank = ? AND scope = 'sample'"), list(amp, rank))
     d <- d[sample_id %in% sm$sample_id & taxon %in% tops$taxon]
     shiny::validate(shiny::need(nrow(d) > 0, "No tile in view carries one of these taxa."))
-    d <- merge(d, sm[, .(sample_id, arm)], by = "sample_id")
+    d <- merge(d, sm[, .(sample_id, practice)], by = "sample_id")
     # rev() on both axes: the most abundant genus and the oldest library land top-left, as in the
     # pipeline figure, so the two can be read side by side.
     d[, sample_id := factor(sample_id, levels = rev(sm$sample_id))]
     d[, taxon := factor(taxon, levels = rev(tops$taxon))]
     ggplot(d, aes(sample_id, taxon, fill = pct)) +
         geom_tile() +
-        facet_wrap(~ arm, ncol = 1, scales = "free_x") +
+        facet_wrap(~ practice, ncol = 1, scales = "free_x") +
         scale_fill_distiller(palette = "YlGnBu", trans = "log1p", name = "% reads") +
         labs(x = NULL, y = NULL,
              title = sprintf("%d most abundant %ss over the libraries - %s",
@@ -1420,14 +1420,14 @@ tx_prev_plot <- function(amp = "16S", rank = "genus", label = TX_LABEL_N) {
         qc_theme()
 }
 
-#' Genus richness per library by arm and date: genus_richness_*.png. Counted before rarefaction,
+#' Genus richness per library by practice and date: genus_richness_*.png. Counted before rarefaction,
 #' which is the caveat the figure has to carry.
 tx_richness_plot <- function(amp = "16S", cohort = NULL) {
     d <- tx_samples(amp, cohort)
     d <- d[!is.na(n_genera_observed)]
     shiny::validate(shiny::need(nrow(d) > 0,
                                 sprintf("%s publishes no genus richness for these libraries.", amp)))
-    ggplot(d, aes(arm, n_genera_observed, fill = arm)) +
+    ggplot(d, aes(practice, n_genera_observed, fill = practice)) +
         geom_boxplot(outlier.shape = NA, alpha = 0.75) +
         geom_jitter(width = 0.15, size = 1.5) +
         facet_wrap(~ sampling_date) +
@@ -1475,7 +1475,7 @@ tx_resolution_plot <- function() {
         facet_wrap(~ amplicon, scales = "free") +
         labs(x = "rank of the label", y = "taxa at that rank", fill = "classified down to",
              title = "How deep does the taxonomy get resolved?",
-             subtitle = "one bar per label rank; colours name the deepest rank the lineage reaches, never an arm") +
+             subtitle = "one bar per label rank; colours name the deepest rank the lineage reaches, never a practice") +
         qc_theme(9) +
         theme(axis.text.x = element_text(angle = 30, hjust = 1), legend.box.just = "left")
 }
@@ -1501,7 +1501,7 @@ what_summary <- function(cohort) {
                     " FROM samples"))
     d <- d[paste(amplicon, sample_id) %in% cohort_key(cohort)]
     shiny::validate(shiny::need(nrow(d) > 0, "No libraries match this selection."))
-    d[, arm := farm_arm(farming_practices)][, farming_practices := NULL]
+    d[, practice := farm_practice(farming_practices)][, farming_practices := NULL]
     d[order(sampling_date, sample_id, amplicon)]
 }
 
@@ -1523,7 +1523,7 @@ what_organism <- function(cohort, term, min_chars = 2L, cap = 5000L) {
     d <- d[sample_id %in% unique(cohort$sample_id)]
     shiny::validate(shiny::need(nrow(d) > 0,
         sprintf("No taxon matching '%s' has a read in the libraries in view.", term)))
-    d <- merge(d, unique(cohort[, .(sample_id, arm, sampling_date)]), by = "sample_id")
+    d <- merge(d, unique(cohort[, .(sample_id, practice, sampling_date)]), by = "sample_id")
     d[, pct := round(pct, 2)]
     d <- d[order(-pct)]
     if (nrow(d) > cap) d <- d[seq_len(cap)]
@@ -1536,11 +1536,11 @@ what_organism <- function(cohort, term, min_chars = 2L, cap = 5000L) {
 # against each other), the IndVal.g indicators that answer where a fold change does not, and the
 # sensitivity grid that says which findings are the model's and which are the filters'. pipeline/
 # keeps its PNGs; these read da_deseq2, indicator_species, da_sensitivity and da_compare_farming
-# from the same run, so a rerun of Rscript pipeline/run.R is all this tab ever needs.
+# from the same run, so a rerun of the pipeline is all this tab ever needs.
 #
 # Two colour rules carry over from pipeline/plots_theme.R: vermillion means flagged and is never a
-# farming arm, and where a bar or point is coloured by an arm it means the genus is higher in that
-# arm - the same blue and green every other figure here uses.
+# farming practice, and where a bar or point is coloured by a practice it means the genus is higher in that
+# practice - the same blue and green every other figure here uses.
 
 # The two counting units step 11 refits the same model on. The label says what the reader is
 # looking at, the short one fits inside a sentence.
@@ -1550,7 +1550,7 @@ DA_UNIT_SHORT <- c(unit = "plot x date unit", sample = "library")
 DA_UNIT_PLURAL <- c(unit = "plot x date units", sample = "libraries")
 DA_ALPHA <- 0.05        # the adjusted p the published table calls significant at
 DA_LABEL_N <- 8L        # genera the volcano labels
-DA_IND_TOP <- 6L        # indicator bars per arm inside a panel
+DA_IND_TOP <- 6L        # indicator bars per practice inside a panel
 DA_FLAG <- c(`FALSE` = "grey62", `TRUE` = "#d55e00")
 DA_SCHEMES <- c(within_date = "permuted within sampling date",
                 within_block = "permuted within block")
@@ -1681,10 +1681,10 @@ da_bar_plot <- function(amp = "ITS", unit = "unit") {
     flat <- max(abs(sig$lfc_shrunk), na.rm = TRUE) < 0.1
     # flat is one TRUE/FALSE for the whole figure, so it cannot go through fifelse()
     sig[, c("bar", "ring") := if (isTRUE(flat)) .(lfc_wald, lfc_shrunk) else .(lfc_shrunk, lfc_wald)]
-    sig[, arm := fifelse(bar > 0, "regenerative", "conventional")]
+    sig[, practice := fifelse(bar > 0, "regenerative", "conventional")]
     sig[, taxon_f := reorder(taxon, bar)]
     sig <- sig[order(bar)]
-    sub <- sprintf("%d genera with adjusted p < %s; colour is the arm the genus is higher in%s",
+    sub <- sprintf("%d genera with adjusted p < %s; colour is the practice the genus is higher in%s",
                    nrow(sig), format(DA_ALPHA, trim = TRUE),
                    if (flat) " - the shrunk effects sit at about zero, so the marks show the unshrunk estimates and that spread is what shrinkage takes away" else "")
     marks <- if (flat)
@@ -1695,7 +1695,7 @@ da_bar_plot <- function(amp = "ITS", unit = "unit") {
         list(geom_col(width = 0.7),
              geom_segment(aes(x = taxon_f, xend = taxon_f, y = bar, yend = ring),
                           colour = "grey55", linewidth = 0.4))
-    p <- ggplot(sig, aes(taxon_f, bar, fill = arm, colour = arm)) + marks +
+    p <- ggplot(sig, aes(taxon_f, bar, fill = practice, colour = practice)) + marks +
         geom_errorbar(aes(ymin = lfc_wald - 1.96 * lfc_se, ymax = lfc_wald + 1.96 * lfc_se),
                       width = 0.15, linewidth = 0.4, colour = "grey30") +
         geom_point(aes(y = ring), shape = 21, fill = "white", colour = "grey20", size = 1.8) +
@@ -1714,23 +1714,23 @@ da_bar_plot <- function(amp = "ITS", unit = "unit") {
     p
 }
 
-#' The counts the fold changes come from, per arm: da_armmeans_*.png. Read the size of the bar
+#' The counts the fold changes come from, per practice: da_practice_means_*.png. Read the size of the bar
 #' before the size of the ratio, because a genus present in one unit only shows a large fold change
 #' on a small count.
-da_armmeans_plot <- function(amp = "ITS", unit = "unit") {
+da_practice_means_plot <- function(amp = "ITS", unit = "unit") {
     sig <- da_sig(amp, unit)
     long <- data.table::melt(sig[, .(taxon, conventional = mean_norm_conventional,
                                      regenerative = mean_norm_regenerative)],
-                             id.vars = "taxon", variable.name = "arm", value.name = "count")
-    long[, arm := factor(arm, levels = c("conventional", "regenerative"))]
+                             id.vars = "taxon", variable.name = "practice", value.name = "count")
+    long[, practice := factor(practice, levels = c("conventional", "regenerative"))]
     long[, taxon := reorder(taxon, count)]
-    ggplot(long, aes(taxon, count, fill = arm)) +
+    ggplot(long, aes(taxon, count, fill = practice)) +
         geom_col(position = position_dodge(0.75)) +
-        facet_wrap(. ~ arm, ncol = 1, scales = "free_y", strip.position = "left") +
+        facet_wrap(. ~ practice, ncol = 1, scales = "free_y", strip.position = "left") +
         scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
         labs(x = NULL, y = "mean normalised count",
-             title = sprintf("Abundance of these genera per arm - %s", amp),
-             subtitle = sprintf("%s: counts averaged over the %ss, dodged by arm; each panel keeps its own axis scale, so equal bar heights are not equal counts",
+             title = sprintf("Abundance of these genera per practice - %s", amp),
+             subtitle = sprintf("%s: counts averaged over the %ss, dodged by practice; each panel keeps its own axis scale, so equal bar heights are not equal counts",
                                 da_unit_lab(unit), da_unit_short(unit))) +
         qc_theme(9) +
         theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
@@ -1774,7 +1774,7 @@ da_unit_vs_sample_plot <- function(amp = "ITS") {
 
 #' The IndVal.g rows step 11 published for one amplicon.
 da_indicator_rows <- function(amp = "ITS") {
-    sql(paste0("SELECT taxon, indicator_arm, indicator_value, p_value, permutation_scheme,",
+    sql(paste0("SELECT taxon, indicator_practice, indicator_value, p_value, permutation_scheme,",
                " n_permutations, n_genera_tested, mean_count_conventional,",
                " mean_count_regenerative, prevalence_conventional, prevalence_regenerative",
                " FROM indicator_species WHERE amplicon = ?"), list(amp))
@@ -1789,7 +1789,7 @@ da_indicator_note <- function(amp = "ITS") {
                        amp))
     np <- max(d$n_permutations, na.rm = TRUE)
     floor_p <- if (is.finite(np)) 1 / (np + 1) else NA_real_
-    sprintf(paste("%s: no genus reaches p < %s as an indicator of either farming arm, out of %s",
+    sprintf(paste("%s: no genus reaches p < %s as an indicator of either farming practice, out of %s",
                   "genera tested and %s rows published, down to p %s (%d permutations, so the",
                   "smallest p any genus could reach is %s). The figure that would have shown this is",
                   "not drawn; indicator_species stays queryable."),
@@ -1798,14 +1798,14 @@ da_indicator_note <- function(amp = "ITS") {
             if (is.na(floor_p)) "n/a" else round(floor_p, 3))
 }
 
-#' Distinct genera an arm keeps, as a plain integer: an empty lookup would make the whole
+#' Distinct genera a practice keeps, as a plain integer: an empty lookup would make the whole
 #' sprintf() return character(0) and kill the figure over a missing subtitle number.
-arm_count <- function(narm, arm) { v <- narm[indicator_arm == arm, g]; if (length(v)) v else 0L }
+practice_count <- function(nprac, practice) { v <- nprac[indicator_practice == practice, g]; if (length(v)) v else 0L }
 
-#' Genera faithful to one farming arm: indicators_top_*.png. IndVal.g is high only when a genus is
-#' both comparatively abundant in an arm and found in most of that arm's units, which is a different
+#' Genera faithful to one farming practice: indicators_top_*.png. IndVal.g is high only when a genus is
+#' both comparatively abundant in a practice and found in most of that practice's units, which is a different
 #' claim from a fold change and survives when no fold change clears the multiple-testing threshold.
-da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
+da_indicator_plot <- function(amp = "ITS", top_prac = DA_IND_TOP) {
     d <- da_indicator_rows(amp)
     shiny::validate(shiny::need(nrow(d) > 0,
                                 sprintf("%s: no indicator test is published for this amplicon.", amp)))
@@ -1815,14 +1815,14 @@ da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
     floor_p <- if (is.finite(np)) 1 / (np + 1) else NA_real_
     # one row per genus and scheme: the best p of that combination
     one <- sig[order(p_value, -indicator_value)][, .SD[1], by = .(taxon, permutation_scheme)]
-    # the cap is per arm inside a panel, not per panel: capping overall once left an arm with no bar
+    # the cap is per practice inside a panel, not per panel: capping overall once left a practice with no bar
     # at all while eight of its genera cleared p < 0.05
-    top <- one[, head(.SD[order(-indicator_value)], top_arm), by = .(permutation_scheme, indicator_arm)]
-    top[, arm := as.character(farm_arm(indicator_arm))]
+    top <- one[, head(.SD[order(-indicator_value)], top_prac), by = .(permutation_scheme, indicator_practice)]
+    top[, practice := as.character(farm_practice(indicator_practice))]
     top[, scheme_lab := DA_SCHEMES[as.character(permutation_scheme)]]
     top[, lab := reorder(taxon, indicator_value)]
-    narm <- one[, .(g = uniqueN(taxon)), by = indicator_arm]
-    ggplot(top, aes(indicator_value, lab, fill = arm)) +
+    nprac <- one[, .(g = uniqueN(taxon)), by = indicator_practice]
+    ggplot(top, aes(indicator_value, lab, fill = practice)) +
         geom_col(width = 0.7) +
         geom_text(aes(label = paste0("p ", ifelse(p_value < 0.01,
                                                    formatC(p_value, format = "fg", digits = 2),
@@ -1831,11 +1831,11 @@ da_indicator_plot <- function(amp = "ITS", top_arm = DA_IND_TOP) {
         facet_wrap(~ scheme_lab, scales = "free_y", ncol = 2) +
         coord_cartesian(xlim = c(0, 1.18)) +
         scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE, na.value = "#b0b7bd") +
-        labs(x = "IndVal.g (0 to 1: abundant in the arm and faithful to it)", y = NULL, fill = NULL,
-             title = sprintf("Genera faithful to one farming arm - %s", amp),
-             subtitle = sprintf("up to %d genera per arm in each panel; this run keeps %d conventional and %d regenerative at p < %s in total, some under both schemes",
-                                top_arm, arm_count(narm, "conventional"),
-                                arm_count(narm, "regenerative"),
+        labs(x = "IndVal.g (0 to 1: abundant in the practice and faithful to it)", y = NULL, fill = NULL,
+             title = sprintf("Genera faithful to one farming practice - %s", amp),
+             subtitle = sprintf("up to %d genera per practice in each panel; this run keeps %d conventional and %d regenerative at p < %s in total, some under both schemes",
+                                top_prac, practice_count(nprac, "conventional"),
+                                practice_count(nprac, "regenerative"),
                                 format(DA_ALPHA, trim = TRUE)),
              caption = sprintf("p from %s permutations, so no genus can reach below %s",
                                fmt_int(np), if (is.na(floor_p)) "n/a" else round(floor_p, 3))) +
@@ -2005,6 +2005,168 @@ cor_part_plot <- function(amp = "16S", model = "core", scheme = "within_block") 
                                                                       color = "#495057"))))
 }
 
+# ---- Soil chemistry against diversity -------------------------------------------------
+# The two soil tables the pipeline publishes from the lab spreadsheets (60_soil.R):
+# moisture and ash on the wet weight as delivered, elements in mg/kg wet weight as
+# delivered - not dry-weight normalised, the workbook's own note leaves that open. Both
+# are keyed by the soil_ID the samples table calls sample_id; a soil sample that was
+# never sequenced has no samples row, and a sequenced library whose soil was not
+# measured has no soil row, so the join is inner and the scatter draws only the
+# libraries that carry both sides.
+SOIL_METRICS <- c(shannon = "Shannon", observed_features = "Observed features",
+                  faith_pd = "Faith's PD", n_genera_observed = "Genera observed")
+# The labels repeat the columns of the two soil tables: ui.R is read before utils.R is
+# sourced (see the note at the top of that file), so the choices live in both places.
+SOIL_VARS <- c(moisture_pct = "Moisture (%)", ash_pct = "Ash (%)",
+               As = "As (mg/kg)", Bi = "Bi (mg/kg)", Ca = "Ca (mg/kg)", Cd = "Cd (mg/kg)",
+               Co = "Co (mg/kg)", Cr = "Cr (mg/kg)", Cu = "Cu (mg/kg)", In = "In (mg/kg)",
+               K = "K (mg/kg)", Mg = "Mg (mg/kg)", Mn = "Mn (mg/kg)", Na = "Na (mg/kg)",
+               Ni = "Ni (mg/kg)", P = "P (mg/kg)", Pb = "Pb (mg/kg)", Sc = "Sc (mg/kg)",
+               Y = "Y (mg/kg)", Zn = "Zn (mg/kg)")
+
+soil_table_of <- function(var)
+    if (var %in% c("moisture_pct", "ash_pct")) "soil_moisture_ash" else "soil_chemistry"
+
+#' The diversity x soil pairs of one amplicon, or NULL when the soil table is not
+#' published, so the caller can say why there is nothing to draw instead of drawing an
+#' empty frame. The variable reaches the SQL as a name between backticks: it is one of
+#' the fixed SOIL_VARS keys, never free text, and the table name comes from soil_table_of().
+soil_scatter_rows <- function(amp = "16S", metric = "shannon", var = "moisture_pct") {
+    if (!(metric %in% names(SOIL_METRICS))) stop("unknown diversity metric: ", metric, call. = FALSE)
+    if (!(var %in% names(SOIL_VARS))) stop("unknown soil variable: ", var, call. = FALSE)
+    st <- soil_table_of(var)
+    published <- sql("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                     list(st))$name
+    if (!length(published)) return(NULL)
+    s <- sql(sprintf("SELECT sample_id, farming_practices, `%s` FROM samples
+                      WHERE amplicon = ?", metric), list(amp))
+    g <- sql(sprintf("SELECT sample_id, `%s` AS v FROM `%s`", var, st))
+    d <- merge(s, g, by = "sample_id")
+    d[, practice := factor(fifelse(farming_practices == "none (2024 baseline)", "2024 baseline",
+                              farming_practices), levels = FARM_LEVELS)]
+    mi <- match(metric, names(d))
+    d[!is.na(practice) & !is.na(v) & !is.na(d[[mi]])]
+}
+
+#' Spearman rank correlation between one soil variable and one diversity metric, as one
+#' scatter: one point per library that carries both sides, coloured by farming practice. The
+#' annotation carries the rho, the p and the n; with a few dozen libraries a p near
+#' 0.05 is a hint, not a result, and the card's footer says so.
+soil_scatter_plot <- function(amp = "16S", metric = "shannon", var = "moisture_pct") {
+    d <- soil_scatter_rows(amp, metric, var)
+    empty <- function(why)
+        plot_ly() |>
+            layout(xaxis = list(visible = FALSE), yaxis = list(visible = FALSE),
+                   annotations = list(list(x = 0.5, y = 0.5, xref = "paper", yref = "paper",
+                                           text = why, showarrow = FALSE,
+                                           font = list(size = 13, color = "#495057"))))
+    if (is.null(d))
+        return(empty(sprintf(
+            "The %s table is not published: run the pipeline with the soil spreadsheets (60_soil.R) and rebuild the database.",
+            soil_table_of(var))))
+    if (nrow(d) < 3L)
+        return(empty("Fewer than three libraries carry both sides of this pair."))
+    ct <- suppressWarnings(stats::cor.test(d$v, d[[metric]], method = "spearman"))
+    p_txt <- if (is.na(ct$p.value)) "p = NA" else
+        if (ct$p.value < 0.001) "p < 0.001" else sprintf("p = %.3f", ct$p.value)
+    hov <- paste0(d$sample_id, "<br>", d$practice, "<br>", SOIL_METRICS[[metric]], ": ",
+                  round(d[[metric]], 3), "<br>", SOIL_VARS[[var]], ": ", round(d$v, 3))
+    plot_ly(d, x = ~v, y = d[[metric]], type = "scatter", mode = "markers",
+            color = ~practice, colors = FARM_COLOURS,
+            text = hov, hoverinfo = "text") |>
+        layout(xaxis = list(title = SOIL_VARS[[var]]),
+               yaxis = list(title = SOIL_METRICS[[metric]]),
+               title = list(x = 0.5,
+                            text = sprintf("%s vs %s - %s: does soil track diversity?",
+                                           SOIL_METRICS[[metric]], SOIL_VARS[[var]], amp)),
+               annotations = list(list(x = 1, y = 1, xref = "paper", yref = "paper",
+                                       xanchor = 1, yanchor = 0,
+                                       text = sprintf("Spearman rho = %.2f, %s, n = %d libraries",
+                                                      ct$estimate, p_txt, nrow(d)),
+                                       showarrow = FALSE, font = list(size = 11,
+                                                                      color = "#495057"))))
+}
+
+#' The tested soil x diversity correlations of one amplicon and stratum, as the pipeline's
+#' soil_correlations table published them, best (lowest BH q) first. NULL when the table is not
+#' published, so the caller can say why there is nothing to draw instead of drawing an empty frame.
+soil_corr_rows <- function(amp = "16S", stratum = "adjusted") {
+    published <- sql("SELECT name FROM sqlite_master WHERE type = 'table'
+                      AND name = 'soil_correlations'")$name
+    if (!length(published)) return(NULL)
+    d <- sql("SELECT * FROM soil_correlations
+              WHERE amplicon = ? AND stratum = ? AND q IS NOT NULL", list(amp, stratum))
+    d[order(q)]
+}
+
+#' The q-value grid of one amplicon x stratum: diversity metric down the side, soil variable
+#' across, one cell per pair, on the pipeline's red-low / green-high scale. The grid is complete
+#' on purpose, the convention cor_heat keeps: a pair the pipeline could not test (an element
+#' column the lab left blank, a metric the amplicon lacks) stays an empty cell rather than a row
+#' that silently disappears.
+soil_corr_heat <- function(amp = "16S", stratum = "adjusted") {
+    d <- soil_corr_rows(amp, stratum)
+    empty <- function(why)
+        plot_ly() |>
+            layout(xaxis = list(visible = FALSE), yaxis = list(visible = FALSE),
+                   annotations = list(list(x = 0.5, y = 0.5, xref = "paper", yref = "paper",
+                                           text = why, showarrow = FALSE,
+                                           font = list(size = 13, color = "#495057"))))
+    if (is.null(d))
+        return(empty("The soil_correlations table is not published: run the pipeline's analysis stage and rebuild the database."))
+    mets <- intersect(names(SOIL_METRICS), unique(d$metric))
+    vars <- intersect(names(SOIL_VARS), unique(d$soil_var))
+    if (!length(mets) || !length(vars))
+        return(empty(sprintf("No %s %s correlations are published.", stratum, amp)))
+    m <- matrix(NA_real_, nrow = length(mets), ncol = length(vars),
+                dimnames = list(unname(SOIL_METRICS[mets]), unname(SOIL_VARS[vars])))
+    hover <- matrix("", nrow = length(mets), ncol = length(vars), dimnames = dimnames(m))
+    sig <- as.logical(d$significant)
+    for (i in seq_len(nrow(d))) {
+        mi <- match(d$metric[i], mets); vi <- match(d$soil_var[i], vars)
+        if (is.na(mi) || is.na(vi)) next
+        m[mi, vi] <- d$q[i]
+        hover[mi, vi] <- sprintf("%s vs %s (%s)\nrho = %.2f, p = %.3f, BH q = %.3f, n = %d%s",
+                                 unname(SOIL_METRICS[d$metric[i]]), unname(SOIL_VARS[d$soil_var[i]]),
+                                 stratum, d$rho[i], d$p[i], d$q[i], d$n[i],
+                                 if (isTRUE(sig[i])) "\nSIGNIFICANT (q < 0.05)" else "")
+    }
+    plot_ly() |>
+        add_trace(type = "heatmap", x = colnames(m), y = rownames(m), z = m,
+                  zmin = 0, zmax = 1, colorscale = COR_P_SCALE,
+                  colorbar = list(title = list(text = "BH q")),
+                  hoverinfo = "text", text = hover) |>
+        add_trace(type = "scatter", mode = "text",
+                  x = rep(colnames(m), nrow(m)), y = rep(rownames(m), each = ncol(m)),
+                  text = as.vector(t(ifelse(is.na(m), "\u2013", sprintf("%.2f", m)))),
+                  textfont = list(size = 10,
+                                  color = ifelse(!is.na(m) & m < 0.35, "#ffffff", "#212529")),
+                  hoverinfo = "skip") |>
+        layout(xaxis = list(side = "bottom", title = NULL), yaxis = list(title = NULL),
+               title = list(x = 0.5,
+                            text = sprintf("%s soil x diversity: BH q (%s)", amp,
+                                           if (identical(stratum, "adjusted"))
+                                               "practice + date adjusted" else "pooled")))
+}
+
+#' The pairs to list under the heatmap: those at BH q < 0.05, or - when none is - the closest
+#' misses, so the card answers "which are significant" even when the honest answer is "none yet".
+#' Formatted for the table: display labels, rho / p / q rounded, significance as yes / no.
+soil_corr_pairs <- function(amp = "16S", stratum = "adjusted", q_threshold = 0.05, n_show = 12) {
+    d <- soil_corr_rows(amp, stratum)
+    if (is.null(d) || !nrow(d)) return(NULL)
+    d[, sig := as.logical(significant)]
+    hit <- d[sig & q < q_threshold]
+    out <- if (nrow(hit)) hit[order(q)] else head(d[order(q)], n_show)
+    data.table(`diversity metric` = unname(SOIL_METRICS[out$metric]),
+               `soil variable`    = unname(SOIL_VARS[out$soil_var]),
+               libraries          = out$n,
+               rho                = round(out$rho, 3),
+               p                  = signif(out$p, 3),
+               `BH q`             = signif(out$q, 3),
+               `q < 0.05`         = ifelse(out$sig & out$q < q_threshold, "yes", "no"))
+}
+
 # ---- Functional analysis tab (pipeline/faprotax.R) -------------------------------------------
 # FAPROTAX runs as a standalone script in the pipeline checkout and writes its two CSVs next to
 # database.db instead of tables inside it. This app reads them and never reruns the annotation.
@@ -2015,7 +2177,7 @@ fa_rows <- function() {
         stop("pipeline/out/faprotax_groups.csv not found - run 'Rscript pipeline/faprotax.R' ",
              "in the ", PIPE_REPO, " checkout first")
     d <- fread(f)
-    d[, arm := factor(fifelse(farming_practices == "none (2024 baseline)", "2024 baseline",
+    d[, practice := factor(fifelse(farming_practices == "none (2024 baseline)", "2024 baseline",
                               farming_practices), levels = FARM_LEVELS)]
     d
 }
@@ -2037,19 +2199,19 @@ fa_lump <- function(x, top, pct) {
 
 fa_y <- function(norm) if (identical(norm, "filtered")) "% of all filtered reads" else "% of labelled reads"
 
-#' Mean share of each functional group over the libraries of an arm.
+#' Mean share of each functional group over the libraries of a practice.
 fa_stack_plot <- function(x, norm = "labelled", top = 10) {
     shiny::validate(shiny::need(nrow(x) > 0, "No FAPROTAX table found."))
     bar <- fa_lump(x, top, if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")[,
-           .(pct = mean(p)), by = .(arm, group)]
-    ggplot(bar, aes(arm, pct, fill = group)) +
+           .(pct = mean(p)), by = .(practice, group)]
+    ggplot(bar, aes(practice, pct, fill = group)) +
         geom_col(width = 0.7) +
         scale_fill_brewer(palette = "Spectral", name = NULL) +
-        labs(x = NULL, y = paste0(fa_y(norm), ", mean per arm")) +
+        labs(x = NULL, y = paste0(fa_y(norm), ", mean per practice")) +
         qc_theme()
 }
 
-#' The same shares per library, one facet per arm, libraries in field order.
+#' The same shares per library, one facet per practice, libraries in field order.
 fa_sample_plot <- function(x, ids, norm = "labelled", top = 10) {
     shiny::validate(shiny::need(length(ids) > 0, "Pick at least one library."))
     d <- x[sample_id %in% ids]
@@ -2058,20 +2220,20 @@ fa_sample_plot <- function(x, ids, norm = "labelled", top = 10) {
     d <- fa_lump(d, top, if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")
     ggplot(d, aes(sample_id, p, fill = group)) +
         geom_col(width = 0.8) +
-        facet_wrap(~ arm, scales = "free_x", nrow = 1) +
+        facet_wrap(~ practice, scales = "free_x", nrow = 1) +
         scale_fill_brewer(palette = "Spectral", name = NULL) +
         labs(x = NULL, y = fa_y(norm)) +
         qc_theme() +
         theme(axis.text.x = element_text(angle = 90, size = 7))
 }
 
-#' Box and dots per group and arm: the published shares, drawn per library, not tested.
+#' Box and dots per group and practice: the published shares, drawn per library, not tested.
 fa_group_box_plot <- function(x, groups, norm = "labelled") {
     shiny::validate(shiny::need(length(groups) > 0, "Pick at least one group."))
     d <- x[group %in% groups]
     shiny::validate(shiny::need(nrow(d) > 0, "None of the chosen groups are in the table."))
     d[, p := get(if (identical(norm, "filtered")) "pct_filtered" else "pct_labelled")]
-    ggplot(d, aes(arm, p, fill = arm)) +
+    ggplot(d, aes(practice, p, fill = practice)) +
         geom_boxplot(outlier.shape = NA, width = 0.55) +
         geom_jitter(width = 0.12, size = 1, alpha = 0.5) +
         facet_wrap(~ group, scales = "free_y") +
@@ -2085,8 +2247,8 @@ fa_group_box_plot <- function(x, groups, norm = "labelled") {
 #' read-weighted share whose OTU carries no function above a 0.9 best probability.
 fa_coverage_plot <- function(x) {
     d <- unique(x, by = "sample_id")
-    d[, sample_id := factor(sample_id, levels = d[order(arm, sampling_date)]$sample_id)]
-    ggplot(d, aes(sample_id, uncertain_pct, fill = arm)) +
+    d[, sample_id := factor(sample_id, levels = d[order(practice, sampling_date)]$sample_id)]
+    ggplot(d, aes(sample_id, uncertain_pct, fill = practice)) +
         geom_col(width = 0.8) +
         scale_fill_manual(values = FARM_COLOURS, name = NULL, drop = FALSE) +
         scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
@@ -2097,7 +2259,7 @@ fa_coverage_plot <- function(x) {
 
 #' The confidence table under that figure.
 fa_cov_table <- function(x) {
-    d <- unique(x, by = "sample_id")[, .(sample_id, arm, sampling_date,
+    d <- unique(x, by = "sample_id")[, .(sample_id, practice, sampling_date,
                                          reads_total, uncertain_pct, confidence_pct,
                                          mean_functions)]
     d[, `:=`(uncertain_pct = round(uncertain_pct, 1),
@@ -2122,10 +2284,10 @@ pic_rows <- function() {
     d[amplicon == "16S"]   # step 12 ran on 16S only; ITS has no picrust2 output
 }
 
-#' The pilot libraries with their arm and date, in field order (from the samples table).
+#' The pilot libraries with their practice and date, in field order (from the samples table).
 pic_meta <- function() {
     d <- sql("SELECT sample_id, farming_practices, sampling_date FROM samples WHERE amplicon = '16S'")
-    d[, arm := farm_arm(farming_practices)]
+    d[, practice := farm_practice(farming_practices)]
     d[order(sampling_date, sample_id)]
 }
 
@@ -2168,7 +2330,7 @@ pic_shares <- function(x, marker, top) {
     d
 }
 
-#' One stacked bar per library, faceted by arm, in field order.
+#' One stacked bar per library, faceted by practice, in field order.
 pic_stack_plot <- function(x, meta, marker, top) {
     d <- pic_shares(x, marker, top)
     d <- merge(d, meta, by = "sample_id")
@@ -2176,23 +2338,23 @@ pic_stack_plot <- function(x, meta, marker, top) {
     d[, sample_id := factor(sample_id, levels = unique(meta$sample_id))]
     ggplot(d, aes(sample_id, pct, fill = marker_id)) +
         geom_col(width = 0.8) +
-        facet_wrap(~ arm, scales = "free_x", nrow = 1) +
+        facet_wrap(~ practice, scales = "free_x", nrow = 1) +
         scale_fill_brewer(palette = "Spectral", name = NULL) +
         labs(x = NULL, y = paste0("% of predicted ", PIC_LABELS[[marker]], " abundance")) +
         qc_theme() +
         theme(axis.text.x = element_text(angle = 90, size = 7))
 }
 
-#' Mean share per arm of the same table.
-pic_arm_plot <- function(x, meta, marker, top) {
+#' Mean share per practice of the same table.
+pic_practice_plot <- function(x, meta, marker, top) {
     d <- pic_shares(x, marker, top)
     d <- merge(d, meta, by = "sample_id")
     shiny::validate(shiny::need(nrow(d) > 0, "None of the published predictions match the pilot libraries."))
-    bar <- d[, .(pct = mean(pct)), by = .(arm, marker_id)]
-    ggplot(bar, aes(arm, pct, fill = marker_id)) +
+    bar <- d[, .(pct = mean(pct)), by = .(practice, marker_id)]
+    ggplot(bar, aes(practice, pct, fill = marker_id)) +
         geom_col(width = 0.7) +
         scale_fill_brewer(palette = "Spectral", name = NULL) +
-        labs(x = NULL, y = paste0("% of predicted ", PIC_LABELS[[marker]], ", mean per arm")) +
+        labs(x = NULL, y = paste0("% of predicted ", PIC_LABELS[[marker]], ", mean per practice")) +
         qc_theme()
 }
 
@@ -2201,7 +2363,7 @@ pic_nsti_plot <- function(nsti, meta) {
     d <- merge(nsti, meta, by = "sample_id")
     shiny::validate(shiny::need(nrow(d) > 0, "No per-library NSTI published."))
     d[, sample_id := factor(sample_id, levels = unique(meta$sample_id))]
-    ggplot(d, aes(sample_id, weighted_nsti, fill = arm)) +
+    ggplot(d, aes(sample_id, weighted_nsti, fill = practice)) +
         geom_col(width = 0.8) +
         geom_hline(yintercept = 2, linetype = "dashed", colour = "#495057") +
         annotate("text", x = 0.6, y = 2.15, hjust = 0, size = 3, colour = "#495057",
@@ -2241,4 +2403,88 @@ pic_da_table <- function(d, term = "farming_practices") {
                                significant_q, tested, estimable)]
     setnames(d, "significant_q", "significant (q < 0.05)")
     d
+}
+
+# ---- The database browser ---------------------------------------------------------------------
+# The published tables as they are, for the Browse database tab: a catalogue of every table and
+# view, the pipeline's own description of each, and the rows up to a limit. This is the one place
+# that shows a table without recomputing anything from it, so it reads through its own read-only
+# connection: nothing here can write to the published database even by accident. The connection
+# reopens whenever the pipeline replaces the file, exactly as db_con() above does.
+
+db_ro <- local({
+    con <- NULL; stamp <- NULL
+    function() {
+        f <- file.path(pipe_root(), "pipeline", "out", "database.db")
+        st <- file.info(f)$mtime
+        if (is.null(con) || !identical(st, stamp)) {
+            if (!is.null(con)) try(DBI::dbDisconnect(con), silent = TRUE)
+            con <<- dbConnect(RSQLite::SQLite(), f, readonly = TRUE)
+            stamp <<- st
+        }
+        con
+    }
+})
+
+#' Every table and view of the published database. The names are also the whitelist the browser's
+#' SQL is built from: an identifier cannot be bound as a parameter, so a name that is not here
+#' never reaches a query.
+db_catalogue <- function() {
+    as.data.table(dbGetQuery(db_ro(),
+        "SELECT name, type FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' AND type IN ('table', 'view')
+         ORDER BY type, name"))
+}
+
+#' The picker's choices as two optgroups, tables first: the views are the analysis-ready slices
+#' and are worth a browse of their own, but they should not bury the tables.
+db_choices <- function() {
+    d <- db_catalogue()
+    out <- list(Tables = d$name[d$type == "table"])
+    if (any(d$type == "view")) out$Views <- d$name[d$type == "view"]
+    out
+}
+
+#' The about card: the pipeline's own description of the table where it publishes one, its size
+#' and its shape. The dictionary documents the tables only, so views carry no description.
+db_about <- function(name) {
+    catalogue <- db_catalogue()
+    if (!name %in% catalogue$name)
+        stop("db_about: not a table or view of the database: ", name)
+    d <- as.data.table(dbGetQuery(db_ro(),
+        'SELECT table_description FROM data_dictionary WHERE "table" = ? LIMIT 1', list(name)))
+    n <- dbGetQuery(db_ro(), sprintf('SELECT COUNT(*) AS n FROM "%s"', name))$n
+    cols <- dbGetQuery(db_ro(), sprintf('PRAGMA table_info("%s")', name))
+    list(type = catalogue$type[match(name, catalogue$name)],
+         description = if (nrow(d) && !is.na(d$table_description[1]))
+             d$table_description[1] else NULL,
+         n_rows = n, n_cols = nrow(cols))
+}
+
+#' The dictionary card: every column of the table as the database holds it, with the pipeline's
+#' dtype and description where the dictionary carries one. Views and computed columns can have no
+#' SQLite type and no dictionary entry; those cells stay empty rather than guessed.
+db_dictionary <- function(name) {
+    cols <- as.data.table(dbGetQuery(db_ro(), sprintf('PRAGMA table_info("%s")', name)))
+    dict <- as.data.table(dbGetQuery(db_ro(),
+        'SELECT "column", dtype, description FROM data_dictionary WHERE "table" = ?', list(name)))
+    d <- cols[, .(name, type)]
+    if (nrow(dict)) {
+        idx <- match(d$name, dict$column)
+        d[, dtype := dict$dtype[idx]]
+        d[, description := dict$description[idx]]
+    } else {
+        d[, `:=`(dtype = NA_character_, description = NA_character_)]
+    }
+    d[, .(column = name, dtype = fcoalesce(dtype, type), description = fcoalesce(description, ""))]
+}
+
+#' The grid's rows: the table up to a limit, in the database's own order. A browser that fetched
+#' whole tables would hang on the largest of them, so the limit is the point; the grid and its
+#' download carry the same rows.
+db_fetch <- function(name, limit = 1000L) {
+    if (!name %in% db_catalogue()$name)
+        stop("db_fetch: not a table or view of the database: ", name)
+    as.data.table(dbGetQuery(db_ro(),
+        sprintf('SELECT * FROM "%s" LIMIT ?', name), list(as.integer(limit))))
 }

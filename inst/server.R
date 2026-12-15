@@ -105,6 +105,27 @@ server <- function(input, output, session) {
         cor_part_plot(AMP(), inp("corp", "model", "core"), inp("corp", "sch", "within_block"))
     })
 
+    # The soil scatter reads the two soil tables the pipeline publishes (60_soil.R); when
+    # they are not in the database it says so in the card instead of drawing nothing.
+    output$soil_scatter <- renderPlotly({
+        soil_scatter_plot(AMP(), inp("soil", "metric", "shannon"),
+                          inp("soil", "var", "moisture_pct"))
+    })
+
+    # The soil screen reads the soil_correlations table the pipeline's analysis stage publishes
+    # (50_analysis.R); like the scatter above it says so in the card when the table is absent.
+    output$soil_corr_heat <- renderPlotly({
+        soil_corr_heat(AMP(), inp("soilcorr", "stratum", "adjusted"))
+    })
+
+    output$soil_corr_table <- DT::renderDT({
+        d <- soil_corr_pairs(AMP(), inp("soilcorr", "stratum", "adjusted"))
+        shiny::validate(shiny::need(!is.null(d) && nrow(d),
+            "No soil correlations are published for this amplicon and stratum."))
+        DT::datatable(d, rownames = FALSE, selection = "none",
+                      options = list(pageLength = 12, scrollX = TRUE, dom = "tip"))
+    })
+
     # ---- QC tab -----------------------------------------------------------------------
     # The one tab that keeps a single shared set of controls: one filtered table of libraries
     # drives every figure, the numbers above them and the flag list, so no card on the tab can
@@ -165,7 +186,7 @@ server <- function(input, output, session) {
                 "No library in view carries a flag at these thresholds."
             else "No libraries match this selection."))
         p <- DT::datatable(f, rownames = FALSE, selection = "none",
-                           colnames = c("amplicon", "library", "sampling date", "arm", "raw reads",
+                           colnames = c("amplicon", "library", "sampling date", "practice", "raw reads",
                                         "filtered reads", "% kept", "rarefied at", "A260/280",
                                         "A260/230", "flagged as", "severity",
                                         "what the flag says"),
@@ -308,7 +329,7 @@ server <- function(input, output, session) {
                                                     inp("davo", "label", 8)))
     output$da_ma <- renderPlot(da_ma_plot(AMP(), inp("dama", "unit", "unit")))
     output$da_bar <- renderPlot(da_bar_plot(AMP(), inp("daba", "unit", "unit")))
-    output$da_armmeans <- renderPlot(da_armmeans_plot(AMP(), inp("daam", "unit", "unit")))
+    output$da_practice_means <- renderPlot(da_practice_means_plot(AMP(), inp("daam", "unit", "unit")))
     output$da_unit_vs_sample <- renderPlot(da_unit_vs_sample_plot(AMP()))
     output$da_indicators <- renderPlot(da_indicator_plot(AMP(), inp("dain", "top", 6)))
 
@@ -375,7 +396,7 @@ server <- function(input, output, session) {
 
     output$fa_cov_table <- DT::renderDT({
         DT::datatable(fa_cov_table(fa()), rownames = FALSE, selection = "none",
-                      colnames = c("library", "arm", "sampling date", "filtered reads",
+                      colnames = c("library", "practice", "sampling date", "filtered reads",
                                    "% uncertain", "% confidence", "mean functions"),
                       options = list(pageLength = 12, scrollX = TRUE, dom = "t"))
     })
@@ -391,8 +412,8 @@ server <- function(input, output, session) {
     output$pic_stack <- renderPlot(pic_stack_plot(pic(), picm(),
                                                   inp("pic", "marker", "ko"), inp("pic", "top", 10)))
 
-    output$pic_arm <- renderPlot(pic_arm_plot(pic(), picm(),
-                                              inp("pic_arm", "marker", "ko"), inp("pic_arm", "top", 10)))
+    output$pic_practice <- renderPlot(pic_practice_plot(pic(), picm(),
+                                              inp("pic_practice", "marker", "ko"), inp("pic_practice", "top", 10)))
 
     output$pic_nsti <- renderPlot(pic_nsti_plot(pic_nsti()[sample_id %in% cohort$cores()],
                                                 picm()))
@@ -411,7 +432,7 @@ server <- function(input, output, session) {
     # ---- What is in the selected samples ------------------------------------------------------
     output$what_summary <- DT::renderDT({
         p <- DT::datatable(what_summary(cohort$libs_all()), rownames = FALSE, selection = "none",
-                           colnames = c("amplicon", "library", "sampling date", "farming arm",
+                           colnames = c("amplicon", "library", "sampling date", "farming practice",
                                         "filtered reads", "observed ASVs", "genera seen",
                                         "Shannon", "top genus", "% of top genus"),
                            options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
@@ -427,11 +448,75 @@ server <- function(input, output, session) {
     output$what_organism <- DT::renderDT({
         DT::datatable(what_organism(cohort$libs_all(), input$what_term),
                       rownames = FALSE, selection = "none",
-                      colnames = c("amplicon", "rank", "taxon", "library", "farming arm",
+                      colnames = c("amplicon", "rank", "taxon", "library", "farming practice",
                                    "sampling date", "reads", "% of library"),
                       options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
                                      dom = "tip", autoWidth = FALSE,
                                      columnDefs = dt_widths(c(70, 75, 230, 135, 115, 110, 80,
                                                               95), right = c(6L, 7L))))
     })
+
+    # ---- Browse database ---------------------------------------------------------------------
+    # The published tables as they are: the picker lists every table and view of the database, the
+    # about card carries the pipeline's own description of the one in view, and the grid and the
+    # dictionary read it straight from pipeline/out/database.db. Nothing here recomputes a model
+    # or writes to the database: the browser reads through its own read-only connection and its
+    # SQL is built only from names the database itself lists (inst/utils.R).
+    output$db_picker <- renderUI({
+        choices <- db_choices()
+        all <- unlist(choices, use.names = FALSE)
+        selectInput("db_name", "Table or view:", choices = choices,
+                    selected = if ("samples" %in% all) "samples" else all[1])
+    })
+
+    db_name <- reactive({
+        req(input$db_name)
+        input$db_name
+    })
+
+    db_about_r <- reactive({
+        req(input$db_name)
+        db_about(db_name())
+    })
+
+    db_rows <- reactive({
+        req(input$db_name, input$db_limit)
+        db_fetch(db_name(), input$db_limit)
+    })
+
+    db_dict_r <- reactive({
+        req(input$db_name)
+        db_dictionary(db_name())
+    })
+
+    output$db_about <- renderUI({
+        a <- db_about_r()
+        tagList(
+            p(if (is.null(a$description))
+                "The pipeline publishes no description for this view; the dictionary card lists
+                its columns as the database holds them."
+              else a$description),
+            p(class = "small text-muted",
+              sprintf("%s · %s rows · %s columns",
+                      if (identical(a$type, "view")) "view" else "table",
+                      format(a$n_rows, big.mark = ","), format(a$n_cols))))
+    })
+
+    output$db_grid <- DT::renderDT({
+        DT::datatable(db_rows(), rownames = FALSE, selection = "none",
+                      options = list(pageLength = 25, scrollX = TRUE, scrollY = "480px",
+                                     dom = "frtip"))
+    })
+
+    output$db_dict <- DT::renderDT({
+        DT::datatable(db_dict_r(), rownames = FALSE, selection = "none",
+                      colnames = c("column", "type", "description"),
+                      options = list(pageLength = 12, scrollX = TRUE, scrollY = "360px",
+                                     dom = "tip", autoWidth = FALSE))
+    })
+
+    output$db_csv <- downloadHandler(
+        filename = function() sprintf("kcbbe_%s_%s.csv", db_name(), format(Sys.Date(), "%Y%m%d")),
+        content = function(file) data.table::fwrite(db_rows(), file)
+    )
 }

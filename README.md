@@ -14,13 +14,12 @@ Everything here is read from the published output of the analysis pipeline in
 [KCBBE_Datadashboard](https://github.com/Fl-ris/KCBBE_Datadashboard): `pipeline/out/database.db`
 (plus `pipeline/plots/composition/composition.csv` and `pipeline/empress/out/` for the Sankey flows
 and the phylogenetic figures). The dashboard never recomputes a model; a rerun of
-`Rscript pipeline/run.R` in that checkout is all this app ever needs.
+`snakemake -s pipeline/Snakefile` in that checkout is all this app ever needs.
 
 The figures are the dashboard's own copies of the pipeline's figure scripts - it rebuilds them from
-the same published tables so a reader can pick an amplicon, a rank, a farming arm or a sampling date
+the same published tables so a reader can pick an amplicon, a rank, a farming practice or a sampling date
 instead of opening one PNG per combination. The pipeline keeps its static PNG set for the manuscript
-and its figure audit, and `Rscript dev/plot_smoke.R` here draws every figure of this app once (both
-amplicons, empty states included) to check the two have not drifted apart.
+and its figure audit.
 
 | tab | drawn by | pipeline step |
 | --- | --- | --- |
@@ -29,7 +28,7 @@ amplicons, empty states included) to check the two have not drifted apart.
 | Statistics / Alpha diversity | `alpha_box_plot()`, `alpha_ci_plot()`, `alpha_heat_plot()`, `alpha_rare_plot()`, `alpha_scatter_plot()`, `alpha_cross_plot()` | `pipeline/10_alpha.R` |
 | Statistics / Species overview | `sankey_plot()`, `pie_plot()` | `pipeline/composition.R`, `empress/sankey.py` |
 | Statistics / Taxonomy | `tx_stack_plot()`, `tx_heat_plot()`, `tx_prev_plot()`, `tx_richness_plot()`, `tx_species_plot()`, `tx_resolution_plot()` | `pipeline/30_taxonomy.R` |
-| Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_armmeans_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()` | `pipeline/40_da.R` |
+| Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_practice_means_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()` | `pipeline/40_da.R` |
 | Correlations | `cor_heat()`, `cor_part_plot()` | `pipeline/20_beta.R`, `pipeline/50_analysis.R` |
 | Functional analysis | `fa_stack_plot()`, `fa_sample_plot()`, `fa_group_box_plot()`, `fa_coverage_plot()`, `fa_cov_table()` | `pipeline/faprotax.R` |
 
@@ -45,9 +44,9 @@ Without either, the app stops with a message naming the table it looked for rath
 empty tab.
 
 The Functional analysis tab reads two CSVs (`pipeline/out/faprotax_groups.csv` and
-`faprotax_coverage.csv`) that `pipeline/faprotax.R` writes when run; it is not part of
-`pipeline/run.R`. Run `Rscript pipeline/faprotax.R` once in the pipeline checkout - until then the
-tab says so instead of drawing figures. FAPROTAX 1.2.12 is used unmodified (Louca & Parfrey).
+`faprotax_coverage.csv`) that `pipeline/faprotax.R` writes; its rule is part of the default
+build, so `snakemake -s pipeline/Snakefile` in the pipeline checkout writes them. Until they
+exist the tab says so instead of drawing figures. FAPROTAX 1.2.12 is used unmodified (Louca & Parfrey).
 
 ## Reading a figure
 

@@ -1,7 +1,7 @@
 # ---- The landing tab: one sample-core selection every other tab reads -----------------------
 # The cohort is the set of picked plot cores. One core id is one soil sample read on both
 # amplicons, so the amplicon switch chooses which marker of the picked cores the library-level
-# figures read. The arm and date menus re-pick the list; the list itself is the single source
+# figures read. The practice and date menus re-pick the list; the list itself is the single source
 # of truth - no card filters the selection again.
 
 selection_ui <- function(id) {
@@ -18,13 +18,13 @@ selection_ui <- function(id) {
                                   class = "btn-sm btn-outline-secondary"))),
              layout_columns(
                  col_width = 5, offset = 1,
-                 selectInput(ns("arm"), "Select a farming arm:", choices = NULL),
+                 selectInput(ns("practice"), "Select a farming practice:", choices = NULL),
                  selectInput(ns("date"), "Select a sampling date:", choices = NULL),
                  selectInput(ns("amp"), "Amplicon:",
                              c("16S (bacteria)" = "16S", "ITS (fungi)" = "ITS")),
                  uiOutput(ns("summary")))),
          card_footer(p(class = "small text-muted",
-             "Picking an arm or a date replaces the list above with exactly the cores that match;",
+             "Picking a practice or a date replaces the list above with exactly the cores that match;",
              "the list is then free to edit by hand. The amplicon switch chooses which marker of",
              "a core the library-level figures read. The published tests (alpha, differential",
              "abundance, correlations) always cover the whole design, whatever is chosen here,",
@@ -37,7 +37,7 @@ selection_ui <- function(id) {
 selection_server <- function(id) {
     moduleServer(id, function(input, output, session) {
         core_rows <- reactive({
-            d <- unique(all_libs()[, .(sample_id, arm, sampling_date)])
+            d <- unique(all_libs()[, .(sample_id, practice, sampling_date)])
             d[order(sampling_date, sample_id)]
         })
 
@@ -47,21 +47,21 @@ selection_server <- function(id) {
             d <- core_rows()
             updateSelectInput(session, "libs",
                               choices = setNames(d$sample_id,
-                                                 paste(d$sample_id, d$arm, d$sampling_date,
+                                                 paste(d$sample_id, d$practice, d$sampling_date,
                                                        sep = " \u00b7 ")),
                               selected = d$sample_id)
-            updateSelectInput(session, "arm", choices = c("all arms" = "", FARM_LEVELS))
+            updateSelectInput(session, "practice", choices = c("all practices" = "", FARM_LEVELS))
             updateSelectInput(session, "date",
                               choices = c("all dates" = "", sort(unique(d$sampling_date))))
         })
 
-        # arm and date are brushes on the list: any change replaces the selection
+        # practice and date are brushes on the list: any change replaces the selection
         observe({
-            a <- input$arm %||% ""
+            a <- input$practice %||% ""
             dt <- input$date %||% ""
             d <- core_rows()
             updateSelectInput(session, "libs",
-                              selected = d[(if (nzchar(a)) arm == a else TRUE) &
+                              selected = d[(if (nzchar(a)) practice == a else TRUE) &
                                           (if (nzchar(dt)) sampling_date == dt else TRUE)]$sample_id)
         })
 
