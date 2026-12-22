@@ -40,8 +40,13 @@ vignettes/*.pdf
 .Renviron
 .env
 
-# pkgdown site
-docs/
+# Sphinx documentation build output
+docs/_build/
+docs/_gen/
+docs/**/__pycache__/
+
+# docs environment (uv venv; see docs/requirements.txt)
+.venv-docs/
 
 # translation temp files
 po/*~
