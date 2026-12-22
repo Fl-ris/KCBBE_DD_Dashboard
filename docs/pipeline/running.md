@@ -50,8 +50,8 @@ multipliers instead of claiming a simulation.
 :language: yaml
 ```
 
-The snapshot comes from the sibling pipeline checkout when available; CI uses a placeholder
-because that checkout is not part of this repository.
+The snapshot is read from the committed `docs-input/` directory by default. Set
+`KCBBE_PIPELINE` to a current pipeline-layout directory to refresh it.
 
 The `field_meta`, `field_layout`, `seq_meta`, `soil_moisture_ash` and `soil_chemistry`
 settings are optional. A missing workbook produces a header-only CSV for its dependent table

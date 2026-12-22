@@ -1,13 +1,13 @@
 """Shared helpers for the docs generators (docs/_scripts/gen_*.py).
 
-The generators read the pipeline's published metadata (pipeline/out/*.csv) and the
-committed figure set (pipeline/plots/) and write MyST pages into docs/_gen/. They are
+The generators read a pipeline-layout snapshot (`docs-input/` by default), including
+pipeline/out/*.csv and pipeline/plots/, and write MyST pages into docs/_gen/. They are
 run by `make gen` before `make html`; every page they own is regenerated on every run,
 so a missing input yields a placeholder page rather than a broken build.
 
 Environment overrides (useful for testing, or for building against another checkout):
 
-  KCBBE_PIPELINE the pipeline checkout         (default: sibling KCBBE_Datadashboard)
+  KCBBE_PIPELINE the pipeline-layout directory (default: docs-input)
   KCBBE_OUT    the pipeline output directory   (default: <pipeline>/pipeline/out)
   KCBBE_PLOTS  the figure directory            (default: <pipeline>/pipeline/plots)
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 GEN = REPO / "docs" / "_gen"
-PIPELINE_REPO = Path(os.environ.get("KCBBE_PIPELINE", REPO.parent / "KCBBE_Datadashboard"))
+PIPELINE_REPO = Path(os.environ.get("KCBBE_PIPELINE", REPO / "docs-input"))
 
 
 def out_dir() -> Path:
@@ -75,7 +75,7 @@ def placeholder_body(title: str, missing: Path, script: str) -> str:
 **Generated page - no data yet.** `{missing}` does not exist, so this page has nothing
 to show.
 
-Run the pipeline in a KCBBE_Datadashboard checkout (`snakemake -s pipeline/Snakefile`),
+Refresh `docs-input/` or set `KCBBE_PIPELINE` to a current pipeline-layout directory,
 then rebuild the docs (`cd docs && make gen && make html`).
 ```
 """

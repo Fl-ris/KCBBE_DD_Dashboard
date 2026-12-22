@@ -18,6 +18,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KCBBE_PIPELINE: ${{ github.workspace }}/docs-input
     steps:
       - uses: actions/checkout@v4
 
@@ -28,9 +30,8 @@ jobs:
       - name: Install the docs environment
         run: python -m pip install -r docs/requirements.txt
 
-      # The private pipeline checkout is unavailable in CI, so pipeline-backed pages and
-      # source snapshots use placeholders. Dashboard function reference pages are generated
-      # from this checkout. Use a full local build with KCBBE_PIPELINE for complete content.
+      # docs-input/ is committed and mirrors the pipeline layout. It supplies metadata,
+      # figures, config and schema without publishing database.db or raw data.
       - name: "Build the site (strict: warnings are errors)"
         run: make -C docs PY=python3 check
 

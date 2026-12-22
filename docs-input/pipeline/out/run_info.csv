@@ -1,0 +1,39 @@
+setting,value
+dataset,all
+built_at_utc,2026-12-22 19:47:31 UTC
+r_version,R version 4.6.1 (2026-06-24)
+results_dir,~/Documenten/Dataset/DubbeleDijken/all/results
+logs_dir,~/Documenten/Dataset/DubbeleDijken/all/logs
+metadata_file,~/Documenten/Dataset/DubbeleDijken/all/data/sample-metadata.tsv
+amplicons,"16S, 18S-eukaryotes, 18S-nematodes, ITS"
+run_seconds,2
+n_samples,84
+n_plot_date_units,47
+n_plots,44
+cores_per_unit_mean,1.79
+sampling_depths,16S=6980; 18S-eukaryotes=3989; 18S-nematodes=197; ITS=5367
+libraries_excluded,16S=none; 18S-eukaryotes=none; 18S-nematodes=none; ITS=S20250820_0004;S20250820_0011
+farming_contrast,"regenerative vs conventional, reference conventional, 2025 survey samples only"
+caution_step10_pvalues,Step 10 alpha and beta tests permute within strata; read min_p beside the headline p.
+caution_crop_date,covered_crop is confounded with sampling_date: the reference crop occurs only on 2025-04-09; block B2 is only regenerative.
+ancombc2_coverage,"QIIME2 step 11 supplies ANCOM-BC2 results for farming, crop and date. da_qiime retains genus and exploratory family runs; dashboard farming plots use genus-level tested-variable rows."
+analysis_permutations,"999 permutations per test (the pre-registered setting is 999; change it in config.yaml, and note that a p-value from N permutations cannot fall below 1/(N+1))"
+analysis_indicator_p_kept,indicator rows are published down to p <= 0.2; a figure counts p < 0.05
+analysis_rank,the rank the dashboard displays everywhere: genus
+analysis_power_target,0.8 analytic power target
+analysis_power_anchors,"curve multipliers 0.25, 0.5, 1, 2 of the ANCOM-BC2 median MDE"
+soil_screen_strata,"pooled (plain Spearman per amplicon) and adjusted (partial Spearman with farming practice and sampling date residualised out); 4 diversity metrics x every soil variable x every amplicon x 2 strata, one row per library pair"
+soil_screen_fdr,"Benjamini-Hochberg q within each amplicon x stratum family; significant = q < 0.05; pairs under 8 libraries carry a caveat instead of a test. At these sample sizes the detectable effect is around |rho| 0.45, so few survivors are the expected result, not a failure."
+field_periods_published,"9 management periods, 36 parcels, from DubbeleDijk_field_metadata.xlsx [DD Field map]"
+field_practice_runs,"12 practice runs of 3 adjacent parcels: practice is a step function along the strip, so a within-block gradient and a farming effect are hard to tell apart without the run-level label-swap test"
+field_brackish_window,"Nov 2024-Apr 2025 the trial stood under brackish water; crops standing in that window: bare n=15, not_recorded n=15, legume n=6"
+field_amendments_recorded,"36 parcel-periods name a product (greencarbonfix, rapsvital, insect-protekt or an under-sowing)"
+field_map_vs_metadata,35 of 35 parcels that carry a sampled unit agree between the metadata practice label and the field map; disagreements: none
+field_blocks_in_map,"B1 n=12, B2 n=12, B3 n=12 - the blocks are contiguous ranges of parcels, so block and position are confounded"
+libraries_purity_ratios,"98 of 288 libraries carry a PCR-product A260/A280 and A260/A230 pair that is a ratio at all, after readings written at a thousand-fold scale were divided back (the rule step 02 applies to the gDNA extract ratios). The rest are negative or absurd, so this run has no usable purity record for most libraries: purity cannot be used as an exclusion criterion here, and a260_230_min in the technical model comes from the extract measurements in the samples table, which the pipeline already rescaled."
+libraries_from_seq_sheet,"288 libraries in the sequencing-run sheet, 239 of them analysed here; 140 pooled after a 1:10 dilution, 9 distinct i5 indexes shared across 25 i7 indexes"
+libraries_index_batch,"every library has its own i7-i5 pair, so the only index-level batch factors are the 9 i5 indexes and the 2 Nextera XT kit sets. The 239 analysed libraries all sit in XT set A and XT set B (49 libraries in the other set), so in the current data an index set cannot be separated from 'analysed at all'; the leftover libraries have to be balanced across sets before that batch can be tested"
+libraries_gdna_pooling,"""1/100 diluted gDNA"" for 192 of 288 libraries, and 140 were pooled at a 1:10 dilution. Pooling is molar (nM x uL = pmol), so a library's share of the flow cell follows its molar input rather than its DNA yield"
+soil_moisture_ash,"72 soil samples carry gravimetric moisture or ash (sampling dates 2025-04-09, 2025-08-20); 46 of the 83 sequenced libraries. Repeats are averaged where the sheet holds them (moisture_n / ash_n say how many); moisture = (wet - dry) / wet and ash = residue / wet, both on wet weight as delivered (oven 110 C for 24 h, ash oven 600 C for 3 h, the workbook's own protocol). The sheet's own average columns are not read: the averages here are recomputed from the per-repeat fractions, because the workbook's 'Average ash content' is empty wherever its two inputs exist but the formula was not filled in"
+soil_chemistry,"260 soil samples published (240 with at least one element measured, across sampling dates 2024-08-05, 2025-04-09, 2025-08-20, 2026-03-17, 2026-09-09); 75 of the 83 sequenced libraries have at least one measured element; rows without one carry a qc_note. 18 elements, in mg/kg wet weight as delivered, after the Mg and Pb isotope pairs (m/z 24+26, 206+208) were averaged into one column each; the per-repeat standard deviations stay in the workbook (multiTest Avg sheet) and are not published. Rows without a measurement are published with a qc_note carrying the reason from the workbook's missing-data sheet, so an absence is visible instead of silent (22 rows carry a note)"
+caution_soil_chemistry_wet_basis,"element concentrations are mg/kg wet weight as delivered, not normalised to dry weight: a sample measured wetter carries a lower concentration for the same dry mass, so cross-sample comparisons of an element confound chemistry with moisture unless the soil_moisture_ash table is joined and used to normalise. The workbook's own note leaves that normalisation open; this pipeline publishes what the lab delivered and nothing derived from it"

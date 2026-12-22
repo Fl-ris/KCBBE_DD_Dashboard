@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate source snapshots used by Sphinx literalinclude directives.
 
-The pipeline checkout may be private and is not available in dashboard CI. Copy its
-config and schema when present; otherwise write commented placeholders so strict builds
-remain self-contained. No pipeline source is duplicated in the dashboard repository.
+The committed `docs-input/` snapshot supplies config and schema to dashboard CI. Copy them
+from a pipeline-layout directory when present; otherwise write commented placeholders so
+strict builds remain self-contained.
 """
 
 import mdgen_common as mg
@@ -24,8 +24,8 @@ def main() -> None:
             continue
         target.write_text(
             f"{comment} Generated placeholder: {source} is not available.\n"
-            f"{comment} Set KCBBE_PIPELINE or build beside KCBBE_Datadashboard "
-            "for the full source snapshot.\n",
+            f"{comment} Refresh docs-input or set KCBBE_PIPELINE to a pipeline-layout "
+            "directory for the full source snapshot.\n",
             encoding="utf-8",
         )
         print(f"gen_sources: {source} missing - placeholder written")

@@ -38,12 +38,10 @@ make live        # or: make html
 ```
 
 The generated pages — the data dictionary, the figure gallery and the provenance record —
-are built from the pipeline's own metadata (`pipeline/out/data_dictionary.csv`,
-`pipeline/out/plot_manifest.csv`, `pipeline/out/run_info.csv`) by `docs/_scripts/gen_*.py`
-(`make gen`). They use the sibling `KCBBE_Datadashboard` checkout by default; set
-`KCBBE_PIPELINE` to override it. They rebuild on every run and use placeholders when the
-pipeline metadata is unavailable. The function reference is generated from this dashboard
-checkout.
+are built from the committed `docs-input/` snapshot by `docs/_scripts/gen_*.py` (`make gen`).
+The snapshot contains the current metadata, referenced figures, config and schema, but excludes
+the database and raw data. Set `KCBBE_PIPELINE` to a fresh pipeline-layout directory to rebuild
+from new outputs. The function reference is generated from this dashboard checkout.
 
 ```{toctree}
 ---

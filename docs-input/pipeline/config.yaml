@@ -1,0 +1,35 @@
+dataset_dir: ~/Documenten/Dataset/DubbeleDijken
+dataset: all
+targets:
+  16S:
+    results: 16S
+    taxonomy: 16S/taxonomy.qza
+    flow: 16S
+    primary_distance: weighted_unifrac
+  ITS:
+    results: ITS
+    taxonomy: ITS/taxonomy.qza
+    flow: ITS
+    primary_distance: bray_curtis
+  18S-eukaryotes:
+    results: 18S/eukaryotes
+    taxonomy: 18S/taxonomy.qza
+    flow: 18S
+    primary_distance: unweighted_unifrac
+  18S-nematodes:
+    results: 18S/nematodes
+    taxonomy: 18S/taxonomy.qza
+    flow: 18S
+    primary_distance: unweighted_unifrac
+meta: all/data/sample-metadata.tsv
+legacy_qc_meta: sample_metadata.tsv
+field_meta: DubbeleDijk_field_metadata.xlsx
+field_layout: field_layout.xlsx
+seq_meta: DubbeleDijk_seq_run_metadata_20260709.xlsx
+soil_moisture_ash: 20261019_Soil moisture and Ash content.xlsx
+soil_chemistry: 20261117_Soil ICP-MS measurement_WABI.xlsx
+faprotax_dir: ~/Downloads/source/FAPROTAX-mapper_v2.1
+analysis_perm: 999
+analysis_power_target: 0.80
+analysis_power_anchors: [0.25, 0.50, 1.00, 2.00]
+composition_rank: kingdom

@@ -10,9 +10,9 @@ and its consumers together.
 :language: sql
 ```
 
-The snapshot comes from the sibling `KCBBE_Datadashboard` checkout when available. CI uses
-a placeholder because that private pipeline checkout is not part of this repository; the
-source of truth remains `DB/database.sql` in the pipeline.
+The snapshot is read from the committed `docs-input/` directory by default. Set
+`KCBBE_PIPELINE` to a current pipeline-layout directory to refresh it; the source of truth
+remains `DB/database.sql` in the pipeline.
 
 ## Keys
 
