@@ -58,7 +58,7 @@ server <- function(input, output, session) {
     }
 
     # The landing tab's sample-core selection. libs() is the rows of all_libs() at the marker the
-    # amplicon switch picked; libs_all() carries both markers of the picked cores, for the
+    # amplicon switch picked; libs_all() carries every marker of the picked cores, for the
     # cross-marker figures; cores() are the picked ids alone, for the 16S-only published tables.
     cohort <- selection_server("sel")
     AMP <- function() cohort$amp()
@@ -66,7 +66,7 @@ server <- function(input, output, session) {
     output$cohort_banner <- renderUI(
         p(class = "small text-muted",
           sprintf("In view: %s of %d sample cores - picked on the Choose libraries tab.",
-                  if (identical(AMP(), "16S")) "16S (bacteria)" else "ITS (fungi)",
+                  amp_label(AMP()),
                   length(cohort$cores()))))
 
     # ---- Community plots (Statistics / Phyloseq) ----------------------------------------------
@@ -297,15 +297,18 @@ server <- function(input, output, session) {
     tx_tbl <- reactive(tx_taxa_table(AMP(), inp("txta", "rank", "genus")))
 
     output$tx_taxa <- DT::renderDT({
-        p <- DT::datatable(tx_tbl(), rownames = FALSE, selection = "none",
-                           colnames = c("taxon", "sequences", "libraries", "% of libraries",
-                                        "reads", "% of filtered reads", "mean % of a library",
-                                        "highest % in one library", "classified down to", "phylum",
-                                        "family"),
+        d <- tx_tbl()
+        d[, dossier := dossier_btn("organism", taxon, AMP())]
+        setcolorder(d, "dossier")
+        p <- DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
+                           colnames = c("lookup", "taxon", "sequences", "libraries",
+                                        "% of libraries", "reads", "% of filtered reads",
+                                        "mean % of a library", "highest % in one library",
+                                        "classified down to", "phylum", "family"),
                            options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
                                           dom = "tip", autoWidth = FALSE,
-                           columnDefs = dt_widths(c(230, 85, 75, 95, 90, 110, 125, 140, 110, 150,
-                                                                   150), right = 2:8)))
+                           columnDefs = dt_widths(c(40, 230, 85, 75, 95, 90, 110, 125, 140, 110,
+                                                    150, 150), right = 3:9)))
         # formatRound names the published columns; the colnames vector above is only what a reader
         # sees, and a format that names those instead errors out on the whole table
         p <- DT::formatRound(p, columns = c("n_asvs", "n_samples", "total_reads"), digits = 0,
@@ -321,47 +324,38 @@ server <- function(input, output, session) {
     )
 
     # ---- Differential abundance tab -------------------------------------------------------
-    # No filters beyond the amplicon, the counting unit and two caps: every card is the published
-    # contrast, and a card that quietly dropped genera from view would change what "significant here"
-    # means. Where this run found nothing for an amplicon, the card carries the sentence instead -
-    # 16S has no genus at adjusted p < 0.05, and 16S publishes no sensitivity grid.
-    output$da_volcano <- renderPlot(da_volcano_plot(AMP(), inp("davo", "unit", "unit"),
-                                                    inp("davo", "label", 8)))
-    output$da_ma <- renderPlot(da_ma_plot(AMP(), inp("dama", "unit", "unit")))
-    output$da_bar <- renderPlot(da_bar_plot(AMP(), inp("daba", "unit", "unit")))
-    output$da_practice_means <- renderPlot(da_practice_means_plot(AMP(), inp("daam", "unit", "unit")))
-    output$da_unit_vs_sample <- renderPlot(da_unit_vs_sample_plot(AMP()))
+    # Every card reads the published QIIME2 ANCOM-BC2 contrast. There is no counting-unit switch:
+    # the upstream QIIME2 step owns the replicate unit, model and pseudo-count sensitivity analysis.
+    output$da_volcano <- renderPlot(da_volcano_plot(AMP(), inp("davo", "label", 8)))
+    output$da_power <- renderPlot(da_power_plot(AMP()))
+    output$da_bar <- renderPlot(da_bar_plot(AMP()))
+    output$da_sensitivity <- renderPlot(da_sensitivity_plot(AMP()))
     output$da_indicators <- renderPlot(da_indicator_plot(AMP(), inp("dain", "top", 6)))
 
-    da_tbl <- reactive(da_table(AMP(), inp("dat", "unit", "unit")))
+    da_tbl <- reactive(da_table(AMP()))
 
     output$da_table <- DT::renderDT({
         p <- DT::datatable(da_tbl(), rownames = FALSE, selection = "none",
-                           colnames = c("genus", "tested", "dropped by", "mean normalised count",
-                                        "log2 FC (shrunk)", "log2 FC (Wald)", "std. error",
-                                        "p-value", "adjusted p", "significant",
-                                        "mean count conventional", "mean count regenerative",
-                                        "columns", "genera tested", "model"),
+                           colnames = c("genus", "estimable", "natural-log FC", "std. error",
+                                        "p-value", "q-value", "q < 0.05", "passed sensitivity",
+                                        "significant", "lineages / label", "% libraries", "reads",
+                                        "source"),
                            options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
                                           dom = "tip", autoWidth = FALSE,
-                           columnDefs = dt_widths(c(220, 60, 110, 135, 105, 105, 75, 80, 85, 80,
-                                                                   130, 140, 75, 90, 330),
-                                                                  right = 3:9)))
-        p <- DT::formatRound(p, columns = c("baseMean", "mean_norm_conventional",
-                                            "mean_norm_regenerative"), digits = 1, mark = ",")
-        p <- DT::formatRound(p, columns = c("lfc_shrunk", "lfc_wald", "lfc_se"), digits = 3)
-        p <- DT::formatRound(p, columns = c("pvalue"), digits = 4)
-        DT::formatRound(p, columns = c("padj"), digits = 4)
+                           columnDefs = dt_widths(c(220, 70, 90, 75, 80, 80, 75, 110, 85,
+                                                                   90, 90, 90, 300), right = 3:9)))
+        p <- DT::formatRound(p, columns = c("lfc", "se"), digits = 3)
+        p <- DT::formatRound(p, columns = c("pvalue", "qvalue"), digits = 4)
+        p <- DT::formatRound(p, columns = c("pct_samples"), digits = 2)
+        DT::formatRound(p, columns = c("n_lineages_per_label", "total_reads"), digits = 0, mark = ",")
     })
 
     output$da_table_csv <- downloadHandler(
-        filename = function() sprintf("kcbbe_da_%s_%s_%s.csv", AMP(),
-                                      inp("dat", "unit", "unit"), format(Sys.Date(), "%Y%m%d")),
+        filename = function() sprintf("kcbbe_da_%s_%s.csv", AMP(), format(Sys.Date(), "%Y%m%d")),
         content = function(file) data.table::fwrite(da_tbl(), file)
     )
 
-    # Which method finds what for the farming contrast, published as a sentence next to the table
-    # rather than as a bar chart: on 16S it would draw one bar of one genus out of 767 tested.
+    # The scale and robustness rule for the imported contrast, next to the table.
     output$da_methods <- renderUI({
         t <- da_methods_note(AMP())
         shiny::validate(shiny::need(nzchar(t), ""))
@@ -401,6 +395,21 @@ server <- function(input, output, session) {
                       options = list(pageLength = 12, scrollX = TRUE, dom = "t"))
     })
 
+    # the group picker of the dossier card: the published group set does not move with the
+    # selection, so the choices are filled once
+    observeEvent(fa(), {
+        ch <- sort(unique(fa()$group))
+        updateSelectInput(session, "fa_lookup", choices = ch, selected = head(ch, 1))
+    }, once = TRUE, ignoreInit = TRUE)
+
+    observeEvent(input$fa_lookup_go, {
+        g <- input$fa_lookup
+        req(nzchar(g %||% ""))
+        d <- list(kind = "faprotax", label = g, amp = "", note = "")
+        dossier_req(d)
+        showModal(tryCatch(dossier_modal(d), error = function(e) dossier_error_modal(d, e)))
+    })
+
     # ---- PICRUSt2 subtab (dataset pipeline steps 12/12b) ------------------------------------
     # The published predictions of the dataset that ran step 12/12b (now the strat16 pilot).
     # The app reads them and never reruns the prediction, so a missing file stops the subtab
@@ -424,8 +433,10 @@ server <- function(input, output, session) {
     })
 
     output$pic_da_table <- DT::renderDT({
-        DT::datatable(pic_da_table(pic_da(), inp("pic_da", "term", "farming_practices")),
-                      rownames = FALSE, selection = "none",
+        d <- pic_da_table(pic_da(), inp("pic_da", "term", "farming_practices"))
+        d[, dossier := dossier_btn("ko", ko, "", gene)]
+        setcolorder(d, "dossier")
+        DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
                       options = list(pageLength = 20, scrollX = TRUE, dom = "t"))
     })
 
@@ -446,15 +457,71 @@ server <- function(input, output, session) {
     })
 
     output$what_organism <- DT::renderDT({
-        DT::datatable(what_organism(cohort$libs_all(), input$what_term),
-                      rownames = FALSE, selection = "none",
-                      colnames = c("amplicon", "rank", "taxon", "library", "farming practice",
-                                   "sampling date", "reads", "% of library"),
+        d <- what_organism(cohort$libs_all(), input$what_term)
+        d[, dossier := dossier_btn("organism", taxon, amplicon)]
+        setcolorder(d, "dossier")
+        DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
+                      colnames = c("lookup", "amplicon", "rank", "taxon", "library",
+                                   "farming practice", "sampling date", "reads", "% of library"),
                       options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
                                      dom = "tip", autoWidth = FALSE,
-                                     columnDefs = dt_widths(c(70, 75, 230, 135, 115, 110, 80,
-                                                              95), right = c(6L, 7L))))
+                                     columnDefs = dt_widths(c(40, 70, 75, 230, 135, 115, 110, 80,
+                                                              95), right = c(7L, 8L))))
     })
+
+    # ---- Top organisms tab ------------------------------------------------------------------
+    # The cohort's own composition: the pipeline publishes taxa_abundance per sample, and this
+    # tab sums it over the picked libraries of the marker the amplicon switch is on - the same
+    # sum the composition pies pool over the selection. The app sums; it never recomposes.
+    topo_x <- reactive(top_organisms(AMP(), inp("topo", "rank", "genus"), cohort$libs()))
+
+    output$topo_org <- renderPlot(top_organisms_plot(topo_x(), AMP(), inp("topo", "rank", "genus"),
+                                                     inp("topo", "n", 20L), nrow(cohort$libs())))
+
+    output$topo_table <- DT::renderDT({
+        x <- topo_x()
+        n <- inp("topo", "n", 20L)
+        d <- x[seq_len(min(n, nrow(x))),
+               .(dossier = dossier_btn("organism", taxon, AMP()), taxon, reads, pct, n_libs,
+                 assigned_to, phylum, family)]
+        # the display keeps the empty lineage cells empty; the download carries the raw table
+        for (cc in c("assigned_to", "phylum", "family")) d[is.na(get(cc)), (cc) := ""]
+        p <- DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
+                           colnames = c("lookup", "taxon", "reads", "% of selected reads",
+                                        "libraries carrying it", "classified down to",
+                                        "phylum", "family"),
+                           options = list(pageLength = 20, scrollX = TRUE, dom = "t",
+                                          autoWidth = FALSE))
+        p <- DT::formatRound(p, columns = "reads", digits = 0, mark = ",")
+        DT::formatRound(p, columns = "pct", digits = 2)
+    })
+
+    # ---- Dossier modal -------------------------------------------------------------------------
+    # One modal for every entry point: the info button posts {kind, label, amp, note} as an event
+    # input (the page script in ui.R), the shell renders its local half immediately and the three
+    # fetched sections fill in through their uiOutputs as each lookup returns (inst/lookup.R).
+    # The request lives in a reactiveVal, not in input$dossier alone: the FAPROTAX card's button
+    # opens the modal without a page-script click, and the fetched sections below must follow
+    # whichever entry point opened the modal.
+    dossier_req <- reactiveVal(NULL)
+    # The modal is built inside tryCatch: if a label ever breaks the shell, the click still
+    # produces a fresh modal saying so, instead of the old one staying on screen
+    observeEvent(input$dossier, {
+        d <- input$dossier
+        req(d, !is.null(d$label), nzchar(d$label))
+        dossier_req(d)
+        showModal(tryCatch(dossier_modal(d), error = function(e) dossier_error_modal(d, e)))
+    })
+
+    output$dossier_src <- renderUI(dossier_src_ui(dossier_req()))
+    output$dossier_img <- renderUI(dossier_img_ui(dossier_req()))
+    output$dossier_lit <- renderUI(dossier_lit_ui(dossier_req()))
+
+    output$topo_csv <- downloadHandler(
+        filename = function() sprintf("kcbbe_top_organisms_%s_%s_%s.csv", AMP(),
+                                      inp("topo", "rank", "genus"), format(Sys.Date(), "%Y%m%d")),
+        content = function(file) data.table::fwrite(topo_x(), file)
+    )
 
     # ---- Browse database ---------------------------------------------------------------------
     # The published tables as they are: the picker lists every table and view of the database, the

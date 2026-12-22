@@ -18,6 +18,8 @@ Imports:
     ggplot2,
     grDevices,
     here,
+    httr,
+    jsonlite,
     phyloseq,
     plotly,
     RColorBrewer,
