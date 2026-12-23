@@ -30,6 +30,4 @@ soil_moisture_ash: 20261019_Soil moisture and Ash content.xlsx
 soil_chemistry: 20261117_Soil ICP-MS measurement_WABI.xlsx
 faprotax_dir: ~/Downloads/source/FAPROTAX-mapper_v2.1
 analysis_perm: 999
-analysis_power_target: 0.80
-analysis_power_anchors: [0.25, 0.50, 1.00, 2.00]
 composition_rank: kingdom

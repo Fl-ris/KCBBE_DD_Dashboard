@@ -426,10 +426,10 @@ ui <- page_fluid(
 
                         fig_row(list(
                             p(class = "small text-muted",
-                              "Analytic power is calculated from the ANCOM-BC2 standard errors published by QIIME2. It is not a simulation or a second model fit.")
+                              "Power curves are temporarily unavailable while the ANCOM-BC2 p-value distribution is validated.")
                         ), fig_card("ANCOM-BC2 detectable effects", "da_power", "480px",
                                     footer = p(class = "small text-muted",
-                    "For the contrast recorded in `power_mde`, the curves show analytic power at assumed fold changes, using the reported natural-log LFC standard errors. The median-standard-error curve represents a typical genus; the other curve averages power over the tested lineages. The vertical line marks the configured-target minimum detectable effect (80% by default). The raw-p threshold is conservative relative to the BH adjustment published by QIIME2."))),
+                    "The previous normal-approximation power table is not published. The dashboard will show power curves only after a validated ANCOM-BC2 distribution or simulation is available; the imported effect sizes and standard errors remain available in the other figures."))),
 
                         fig_row(list(
                             p(class = "small text-muted",

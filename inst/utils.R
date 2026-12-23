@@ -699,25 +699,24 @@ qc_flags <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 
 #' The QC log of the sequencing pipeline: one row per step and amplicon.
 #'
-#' step_summaries is what the QIIME2 steps wrote, one very wide table in which every step fills a
-#' different handful of columns. This narrows it to what a reader compares - what went in, what
-#' came out, what share that is, how many ASVs survived, and what the step did - and leaves the
-#' settings in the published table for anyone who wants them.
+#' step_summaries is a CSV sidecar stacking the QIIME2 step logs, whose steps fill different
+#' columns. This narrows it to what a reader compares - what went in, what came out, what share
+#' that is, how many ASVs survived, and what the step did - and leaves the settings in the CSV for
+#' anyone who wants them.
 step_log <- function(amp = "both") {
-    # steps 11 and up are analyses and reports, not sequencing steps: 11_ancombc2, 13_qc and
-    # 14_results have their own tables (da_qiime, qc_samples, results_summary)
-    where <- "step < '11'"
-    params <- list()
+    # This wide log is a CSV sidecar, not a core database fact. Read it directly so the normalized
+    # database does not need a 198-column pivot view.
+    f <- file.path(pipe_root(), "pipeline", "out", "step_summaries.csv")
+    shiny::validate(shiny::need(file.exists(f), "This run publishes no step log."))
+    s <- fread(f)
+    keep <- !is.na(s$step) & s$step < "11"
     if (!identical(amp, "both")) {
-        # Steps before the 08 split are keyed on the sequencing run (amplicon = the run's flow
-        # tag), steps from it on the target. targets names every target a row applies to, so a
-        # 18S target sees the 18S run's steps 03-07 as its own.
-        where <- paste(where, "AND (amplicon = ? OR (targets IS NOT NULL AND",
-                       " (',' || targets || ',') LIKE '%,' || ? || ',%'))")
-        params <- c(params, list(amp, amp))
+        target_match <- !is.na(s$targets) & grepl(paste0(",", amp, ","),
+                                                  paste0(",", s$targets, ","), fixed = TRUE)
+        keep <- keep & (s$amplicon == amp | target_match)
     }
-    s <- sql(sprintf("SELECT * FROM step_summaries WHERE %s ORDER BY step, amplicon, direction",
-                     where), if (length(params)) params else NULL)
+    s <- s[keep]
+    setorder(s, step, amplicon, direction)
     shiny::validate(shiny::need(nrow(s) > 0, "This run publishes no step log."))
     num <- function(r, col) {
         v <- r[[col]]
@@ -1674,34 +1673,16 @@ da_volcano_plot <- function(amp = "ITS", label = DA_LABEL_N) {
         qc_theme() + theme(legend.title = element_blank())
 }
 
-#' Analytic power calculated from the imported ANCOM-BC2 standard errors.
+#' Placeholder for a validated ANCOM-BC2 power analysis.
 da_power_plot <- function(amp = "ITS") {
-    d <- sql(paste0("SELECT kind, true_fold, mde_fold, power_analytic, power_typical_genus,",
-                    " contrast, power_target, n_taxa_tested, p_threshold FROM power_mde",
-                    " WHERE amplicon = ? AND method = 'ancombc2' ORDER BY true_logfc"), list(amp))
-    shiny::validate(shiny::need(nrow(d) > 0, sprintf("No ANCOM-BC2 power table is published for %s.", amp)))
-    shiny::validate(shiny::need(uniqueN(d$contrast) == 1L && uniqueN(d$power_target) == 1L,
-                                "The power table must contain one contrast and one power target."))
-    curve <- d[kind == "curve" & is.finite(true_fold)]
-    summary <- d[kind == "summary"]
-    shiny::validate(shiny::need(nrow(curve) > 0, "The power table has no curve rows."))
-    long <- rbind(curve[, .(true_fold, power = power_analytic, series = "all tested lineages")],
-                  curve[, .(true_fold, power = power_typical_genus, series = "median standard error")])
-    target <- if (nrow(d) && is.finite(d$power_target[1])) d$power_target[1] else 0.80
-    contrast <- curve$contrast[1]
-    shiny::validate(shiny::need(!is.na(contrast) && nzchar(contrast),
-                                "The power table does not identify its contrast."))
-    p <- ggplot(long, aes(true_fold, power, colour = series)) +
-        geom_hline(yintercept = target, linetype = 2, colour = "grey45") +
-        geom_line(linewidth = 0.8) + geom_point(size = 1.5) +
-        scale_x_log10(name = "assumed fold change (exp(ANCOM-BC2 LFC))") +
-        scale_y_continuous(limits = c(0, 1), name = "analytic power") +
+    # Do not publish the old normal-approximation curve: its p-value distribution does not match
+    # the imported ANCOM-BC2 results. A validated distribution/simulation is a separate analysis.
+    ggplot() +
+        annotate("text", x = 0, y = 0,
+                 label = sprintf("ANCOM-BC2 power curves are not published for %s.\nA validated power analysis is pending.", amp)) +
+        theme_void() +
         labs(title = sprintf("ANCOM-BC2 analytic power - %s", amp),
-             subtitle = sprintf("%s; %d tested lineages; %.0f%% target; raw-p threshold %.3g; no model refit or simulation",
-                                contrast, curve$n_taxa_tested[1], 100 * target, curve$p_threshold[1]))
-    if (nrow(summary) && is.finite(summary$mde_fold[1]))
-        p <- p + geom_vline(xintercept = summary$mde_fold[1], linetype = 3, colour = "grey45")
-    p + qc_theme() + theme(legend.title = element_blank())
+             subtitle = "The previous approximation was withdrawn rather than presented as validated power.")
 }
 
 #' The genera with QIIME2's robust significance flag, or a sentence saying none did.
@@ -2422,7 +2403,7 @@ db_choices <- function() {
 }
 
 #' The about card: the pipeline's own description of the table where it publishes one, its size
-#' and its shape. The dictionary documents the tables only, so views carry no description.
+#' and its shape, using the dictionary entry when one is available.
 db_about <- function(name) {
     catalogue <- db_catalogue()
     if (!name %in% catalogue$name)
@@ -2438,8 +2419,8 @@ db_about <- function(name) {
 }
 
 #' The dictionary card: every column of the table as the database holds it, with the pipeline's
-#' dtype and description where the dictionary carries one. Views and computed columns can have no
-#' SQLite type and no dictionary entry; those cells stay empty rather than guessed.
+#' dtype and description where the dictionary carries one. Computed columns without a declared
+#' SQLite type or dictionary entry stay empty rather than being guessed.
 db_dictionary <- function(name) {
     cols <- as.data.table(dbGetQuery(db_ro(), sprintf('PRAGMA table_info("%s")', name)))
     dict <- as.data.table(dbGetQuery(db_ro(),

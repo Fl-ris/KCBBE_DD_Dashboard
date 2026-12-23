@@ -13,7 +13,7 @@ flowchart TD
     CFG["config.yaml and the pipeline scripts"]
 
     T["tables: source and metadata CSVs"]
-    A["analysis: seven derived tables"]
+    A["analysis: derived analyses and sensitivity projection"]
     RI["run_info: out/run_info.csv"]
     FG["figures: plots/ and out/plot_manifest.csv"]
     PB["publish: out/database.db and out/data_dictionary.csv"]
@@ -40,7 +40,7 @@ flowchart TD
 | rule | stage.R | writes |
 | --- | --- | --- |
 | `tables` | builds every source table, the three field-sheet tables and the two soil tables | source, field, soil and optional PICRUSt2 CSVs in `out/` |
-| `analysis` | the seven derived analyses | `out/{design_balance,power_mde,beta_partition,spatial_structure,indicator_species,da_sensitivity,soil_correlations}.csv` |
+| `analysis` | the derived analyses and QIIME2 sensitivity projection | `out/{design_balance,beta_partition,indicator_species,da_sensitivity,soil_correlations}.csv` |
 | `run_info` | assembles the run record from the tables, the field sheets and the soil sheets | `out/run_info.csv` |
 | `figures` | the five figure sections | `plots/<section>/*.png`, `out/plot_manifest.csv` |
 | `publish` | the data dictionary and the SQLite database (schema from `DB/database.sql`) | `out/data_dictionary.csv`, `out/database.db` |
@@ -63,18 +63,18 @@ they are dropped on the way out.
 
 ## analysis
 
-Reads the published tables and the two soil tables, and runs the seven derived analyses (`50_analysis.R`), with the
-permutation and analytic-power settings from `config.yaml`. `power_mde` uses the imported ANCOM-BC2 standard errors;
-`da_sensitivity` reshapes QIIME2's pseudo-count verdicts without another fit. An analysis that produces nothing
-stops the run: a table that was never computed and a table whose result is empty look
-identical in a dashboard. The spatial and soil screens are the explicit exceptions: they are
-skipped when their field or soil inputs are unavailable. See {doc}`scripts/50_analysis` and
-{doc}`analysis`.
+Reads the published tables and the two soil tables, and runs the derived analyses (`50_analysis.R`)
+with the permutation settings from `config.yaml`. `da_sensitivity` is a CSV projection of the same
+QIIME2 rows exposed by the SQL compatibility view; it does not refit a model. An analysis that
+produces nothing stops the run: a table that was never computed and a table whose result is empty
+look identical in a dashboard. The soil screen is the explicit optional exception and is skipped
+when its workbooks are unavailable. The exploratory spatial review is not a default output. See
+{doc}`scripts/50_analysis` and {doc}`analysis`.
 
 ## run_info
 
 Assembles the run record from the tables, the metadata and the field sheets, plus the
-rows a viewer has to respect: the permutation and analytic-power settings, the missing-column report from the field sheets
+rows a viewer has to respect: the permutation settings, the missing-column report from the field sheets
 (recomputed rather than read back, because a table read from CSV cannot carry it), and the
 `caution_*` rows describing the design's limits. Repeated or empty keys abort the build
 rather than publish a run record that cannot be read.
@@ -88,12 +88,13 @@ and whether the figure wrote. See {doc}`figures`.
 
 ## publish
 
-Builds the data dictionary (`build_dictionary()` in `70_dictionary.R`) and the SQLite
-database: `DB/database.sql` is executed first (with `PRAGMA foreign_keys = ON`), then every
-table is appended, and a table whose columns stopped matching the schema fails here rather
-than drift. The build writes to a `.building` temp file and renames atomically; a
-`PRAGMA foreign_key_check` afterwards is belt and braces. The database holds the two
-source-level `taxa_abundance` scopes only - the eight derived ones are `v_ta_*` views.
+Builds the data dictionary (`build_dictionary()` in `70_dictionary.R`) and the normalized SQLite
+database: `DB/database.sql` is executed first (with `PRAGMA foreign_keys = ON`), normalized facts
+are appended, and compatibility views are created. A fact whose columns stopped matching the
+schema fails here rather than drifting. The build writes to a `.building` temp file, checks
+`PRAGMA foreign_key_check`, synchronizes the dictionary with the actual catalogue and CSV-only
+sidecars, and renames atomically. Abundance scopes are derived through views rather than stored
+as polymorphic wide facts.
 See {doc}`../database/schema`.
 
 ## The standalone scripts

@@ -19,11 +19,9 @@ keys, empty facets, NaN values and ggplot warnings. The checks live in `v_audit(
 **`paren_balance.py`** is a pre-flight for edits to R scripts with long string literals.
 
 **The analysis probes** distinguish an analysis that was never computed from one whose result is
-empty. `probe_analysis.R` reads the published tables, including `da_qiime`, and prints the
-analytic `power_mde` and imported `da_sensitivity` tables. It does not run simulations or refit
-the upstream ANCOM-BC2 model.
+empty. `probe_analysis.R` reads the published tables, including `da_qiime`, and prints the current
+design, partition, sensitivity and indicator results. It does not run the retired power or spatial
+screens or refit the upstream ANCOM-BC2 model.
 
 **`seasonality.R`** retains the separate seasonal alpha/beta review calculations. Its DA section
 only prints imported QIIME2 ANCOM-BC2 rows; it does not publish or replace the pipeline contrast.
-
-Other `scratch_*.R` files are one-off raw-data probes and are not part of the published analysis.

@@ -28,16 +28,8 @@ contrast:
 - **`design_balance`** shows how many observations, independent units, libraries, plots and
   cores support each design level. Empty cells are retained so missing blocks or practices are
   visible.
-- **`power_mde`** is an analytic power calculation from the imported ANCOM-BC2 natural-log LFC
-  standard errors. Summary rows report the configured-target (default 80%) minimum detectable
-  effect at the median and quartile SEs; curve rows report power at multiples of that effect. The
-  `contrast` and `power_target` fields record the imported comparison and configured target. The calculation uses a
-  conservative raw-p threshold of `0.05 / n_taxa_tested`; it does not rerun ANCOM-BC2, simulate
-  communities, or claim that a simulated model reproduced the upstream fit.
 - **`beta_partition`** partitions community variation with RDA and permutation tests. It is a
   separate community-level analysis, not a differential-abundance test.
-- **`spatial_structure`** examines spatial structure and label-swap nulls that retain the field's
-  practice-run structure. It is available only when the field map is present.
 - **`indicator_species`** reports IndVal.g indicators for genera faithful to a practice, with
   within-date and within-block permutations. An indicator asks for abundance *and* faithfulness;
   it is not another fold-change estimate.
@@ -45,7 +37,9 @@ contrast:
   not refit the contrast under alternative counting units or filters. Non-estimable rows remain
   available for audit, but the dashboard sensitivity card uses estimable primary rows only.
 - **`soil_correlations`** is a pooled and adjusted soil–diversity correlation screen, with
-  multiple-testing q-values and coverage caveats.
+  multiple-testing q-values and coverage caveats. Its unit is the library joined to a soil sample;
+  plot × date sampling units should be used for any confirmatory follow-up, because libraries are
+  technical repeats.
 
 ## Differential abundance: QIIME2 ANCOM-BC2 is canonical
 
@@ -78,6 +72,6 @@ genus-level contrast. `da_sensitivity` publishes the farming/genus rows with the
 flags for the dashboard's robustness card; its estimability flag prevents non-estimable rows from
 being counted as failed sensitivity tests.
 
-The dashboard's volcano, effect bars and table all read this same published contrast. Its power
-card reads `power_mde`, and its sensitivity card reads `da_sensitivity`; no alternative method
-comparison is published.
+The dashboard's volcano, effect bars and table all read this same published contrast. Its
+sensitivity card reads `da_sensitivity`; no alternative method comparison is published. The old
+analytic-power card is a placeholder until a validated distribution/simulation is available.

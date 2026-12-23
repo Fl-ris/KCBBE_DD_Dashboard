@@ -2,16 +2,16 @@
 
 Reads the QIIME2 pipeline outputs (feature tables, diversity, statistics and
 ANCOM-BC2 differential-abundance logs) and writes dashboard-ready tables: one CSV
-per table plus a SQLite database (`out/database.db`) with indexes and views, in
-`pipeline/out/`. It also draws the figure set in `pipeline/plots/` and a data
+per table plus a SQLite database (`out/database.db`) with normalized facts and compatibility
+views, in `pipeline/out/`. It also draws the figure set in `pipeline/plots/` and a data
 dictionary for the whole database. QIIME2 remains the owner of the differential-abundance
 model; the R pipeline imports and reshapes those results rather than refitting them.
 
 A second section derives the design answers from those tables and the field sheets -
-what the trial can and cannot support (`design_balance`, `power_mde`, `plot_history`,
+what the trial can and cannot support (`design_balance`, `plot_history`,
 `plot_position`, `libraries`) and how the community splits between place, date, block
-and practice (`beta_partition`, `spatial_structure`, `indicator_species`,
-`da_sensitivity`). Each analysis publishes its table; the readings live in the tables
+and practice (`beta_partition`, `indicator_species`, `da_sensitivity`). The exploratory
+spatial review is not part of the default publication. Each analysis publishes its table; the readings live in the tables
 themselves, with a `detail` column per row that says what was run and how to read it.
 
 No QIIME2 and no bash needed: `.qza` files are unpacked and their biom (HDF5) payloads
@@ -39,11 +39,10 @@ reference is in {doc}`scripts`.
 ## Settings
 
 Settings live in `pipeline/config.yaml` (dataset dir, study, dataset, amplicons,
-metadata file, `analysis_perm: 999`, `analysis_power_target: 0.80`,
-`analysis_power_anchors: [0.25, 0.50, 1.00, 2.00]`, composition rank) - the
+metadata file, `analysis_perm: 999`, composition rank) - the
 pre-registered defaults; a cheaper pass is explicit there, not by accident. Permutation
-rows carry `n_permutations`; the analytic power table records its target (default 0.80) and curve
-multipliers instead of claiming a simulation.
+rows carry `n_permutations`. Analytic power is not published by default; the dashboard keeps
+a placeholder until a validated distribution/simulation is available.
 
 ```{literalinclude} ../_gen/source/pipeline_config.yaml
 :caption: pipeline/config.yaml (generated snapshot)
@@ -55,7 +54,7 @@ The snapshot is read from the committed `docs-input/` directory by default. Set
 
 The `field_meta`, `field_layout`, `seq_meta`, `soil_moisture_ash` and `soil_chemistry`
 settings are optional. A missing workbook produces a header-only CSV for its dependent table
-and skips the spatial or soil analysis; required core tables still fail if they are empty.
+and skips the soil analysis; required core tables still fail if they are empty.
 The corresponding environment variables still override these paths.
 
 `faprotax_dir` names the external FAPROTAX-mapper checkout. An empty or incomplete checkout
@@ -81,6 +80,6 @@ environment, not by an R package loaded into this pipeline.
 
 The `tables` stage first deletes CSVs in `out/` that it no longer produces, so a previous design's
 tables can never leak into the database. The keep-list is `KEEP` in {doc}`scripts/stage`:
-everything the workflow publishes, plus the FAPROTAX tables and the two picrust2 summary
-tables that the standalone rules write. When FAPROTAX is disabled, the tables stage removes
+everything the workflow publishes, plus the FAPROTAX tables and the CSV-only PICRUSt2
+and functional sidecars written by the standalone rules. When FAPROTAX is disabled, the tables stage removes
 its stale CSV and plot outputs instead of leaving them looking current.

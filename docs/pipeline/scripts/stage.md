@@ -23,16 +23,15 @@ the imported `da_qiime` ANCOM-BC2 results; field and soil sheets are added to `s
 ## analysis
 
 Reads the published tables and runs the current derived analyses in {doc}`50_analysis`, with
-`ANALYSIS_PERM`, `ANALYSIS_POWER_TARGET` and `ANALYSIS_POWER_ANCHORS` from the environment.
-`power_mde` is analytic and uses the imported ANCOM-BC2 standard errors; `da_sensitivity` only
-reshapes QIIME2's pseudo-count verdicts. Field/soil-dependent screens are optional when their
+`ANALYSIS_PERM` from the environment. `da_sensitivity` only reshapes QIIME2's pseudo-count
+verdicts into the CSV compatibility projection; no analytic-power table is published by default. Field/soil-dependent screens are optional when their
 inputs are absent; an unexpected empty required result stops the stage.
 
 ## run_info
 
 `build_run_info()` (from {doc}`30_tables`) assembles provenance and design caveats. The stage
-appends permutation and analytic-power settings, the indicator threshold and display rank, and
-the field-sheet missing-column report. Repeated, empty or missing settings and values abort the
+appends permutation settings, the indicator threshold and display rank, and the field-sheet
+missing-column report. Repeated, empty or missing settings and values abort the
 build.
 
 ## figures
@@ -42,9 +41,9 @@ table, runs `make_plots()`, and writes `plot_manifest.csv`.
 
 ## publish
 
-Builds the data dictionary ({doc}`70_dictionary`) and the SQLite database. `DB/database.sql` is
-the single source of truth for the structure: it is executed with `PRAGMA foreign_keys = ON`,
-then every table is appended with `dbAppendTable`, which checks column names. A schema drift
-fails the build. The `taxa_abundance` rows are restricted to the two source-level scopes;
-derived scopes are `v_ta_*` views. A final `PRAGMA foreign_key_check`, `VACUUM`, and atomic
-rename protect the published database.
+Builds the data dictionary ({doc}`70_dictionary`) and the normalized SQLite database. `DB/database.sql`
+is the single source of truth for the structure: it is executed with `PRAGMA foreign_keys = ON`,
+normalized facts are appended with `dbAppendTable` (which checks column names), and compatibility
+views are created. A schema drift fails the build. Abundance scopes are derived through views;
+the dictionary is synchronized with the actual SQLite catalogue and CSV-only sidecars. A final
+`PRAGMA foreign_key_check`, `VACUUM`, and atomic rename protect the published database.

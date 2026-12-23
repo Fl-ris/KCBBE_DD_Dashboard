@@ -23,14 +23,28 @@ and its figure audit.
 
 | tab | drawn by | pipeline step |
 | --- | --- | --- |
-| QC | `flow_plot()`, `depth_plot()`, `yield_plot()`, `failed_plot()`, `nanodrop_plot()`, `step_log()`, `qc_flags()` | `pipeline/00_overview.R` |
+| Top organisms | `top_organisms_plot()`, `top_organisms()` | `pipeline/30_taxonomy.R` — the `taxa_abundance` rows summed over the selection |
+| QC | `flow_plot()`, `depth_plot()`, `yield_plot()`, `failed_plot()`, `nanodrop_plot()`, `step_log()`, `qc_flags()`, `qc_metrics()` | `pipeline/00_overview.R` — the step logs and the QC tables |
 | Statistics / Phyloseq | `tree_plot()`, `bar_plot()`, `ord_plot()`, `heat_plot()`, `alpha_plot()` | `pipeline/10_alpha.R`, `20_beta.R`, `empress/` |
-| Statistics / Alpha diversity | `alpha_box_plot()`, `alpha_ci_plot()`, `alpha_heat_plot()`, `alpha_rare_plot()`, `alpha_scatter_plot()`, `alpha_cross_plot()` | `pipeline/10_alpha.R` |
+| Statistics / Alpha diversity | `alpha_box_plot()`, `alpha_ci_plot()`, `alpha_heat_plot()`, `alpha_rare_plot()`, `alpha_scatter_plot()`, `alpha_cross_plot()`, `alpha_tests_table()` | `pipeline/10_alpha.R` |
 | Statistics / Species overview | `sankey_plot()`, `pie_plot()` | `pipeline/composition.R`, `empress/sankey.py` |
 | Statistics / Taxonomy | `tx_stack_plot()`, `tx_heat_plot()`, `tx_prev_plot()`, `tx_richness_plot()`, `tx_species_plot()`, `tx_resolution_plot()` | `pipeline/30_taxonomy.R` |
-| Statistics / Differential abundance | `da_volcano_plot()`, `da_ma_plot()`, `da_bar_plot()`, `da_practice_means_plot()`, `da_unit_vs_sample_plot()`, `da_indicator_plot()` | `pipeline/40_da.R` |
-| Correlations | `cor_heat()`, `cor_part_plot()` | `pipeline/20_beta.R`, `pipeline/50_analysis.R` |
-| Functional analysis | `fa_stack_plot()`, `fa_sample_plot()`, `fa_group_box_plot()`, `fa_coverage_plot()`, `fa_cov_table()` | `pipeline/faprotax.R` |
+| Statistics / Differential abundance | `da_volcano_plot()`, `da_power_plot()`, `da_bar_plot()`, `da_sensitivity_plot()`, `da_indicator_plot()`, `da_table()` | `pipeline/40_da.R`, `pipeline/50_analysis.R` |
+| Correlations | `cor_heat()`, `cor_part_plot()`, `soil_scatter_plot()`, `soil_corr_heat()` | `pipeline/20_beta.R`, `50_analysis.R` (the `soil_correlations` screen), `60_soil.R` (the soil tables) |
+| Functional analysis / FAPROTAX annotation | `fa_stack_plot()`, `fa_sample_plot()`, `fa_group_box_plot()`, `fa_coverage_plot()`, `fa_cov_table()` | `pipeline/faprotax.R` (the two FAPROTAX CSVs) |
+| Functional analysis / PICRUSt2 predictions | `pic_stack_plot()`, `pic_practice_plot()`, `pic_nsti_plot()`, `pic_sum_table()`, `pic_da_table()` | dataset pipeline steps 12/12b (the full run's 16S libraries) |
+| Browse database | `db_catalogue()`, `db_about()`, `db_dictionary()`, `db_fetch()` | the database itself, read-only |
+
+## Looking things up on the web
+
+Every taxon row (Top organisms, the "In these samples" search, the Taxonomy table) and every
+PICRUSt2 KO row carries an info button, and the FAPROTAX card has a group picker; all of them
+open one dossier modal (`inst/lookup.R`): the label resolved to a clean name (the `(indet.)`
+and `genus_epithet` decorations are stripped), the lineage from the published `taxa` table
+(works offline), links to NCBI Taxonomy / GBIF / Wikipedia, the NCBI or KEGG entry when the web
+answers, a picture from Wikipedia or Wikimedia Commons, and the five most relevant OpenAlex
+works. Every fetch is cached on disk for 30 days under the user cache dir and degrades to a
+muted line when the network is down; lookups happen on the click only, never on render.
 
 ## Finding the data
 
@@ -65,9 +79,9 @@ short for a tall figure scrolls it instead.
 
 ## Two things to know before reading the statistics
 
-* The differential-abundance tab offers two counting units. The model is the same on both; the
-  independent one is plot x date units, and the library-level run reaches significance more often
-  because the two cores of one plot are then counted twice. The unit-level column is the headline.
-* Where this run found nothing, the cards say so in words instead of drawing an empty figure: 16S
-  has no genus at adjusted p < 0.05 in either counting unit, so its effect-size card carries a
-  sentence rather than a plot.
+* The differential-abundance tab displays the QIIME2 ANCOM-BC2 result imported by the pipeline.
+  The upstream step owns the replicate unit, model, natural-log effect sizes and pseudo-count
+  sensitivity analysis; the dashboard does not refit a second model or offer a counting-unit switch.
+* The sensitivity card shows QIIME2's imported pseudo-count verdicts. The analytic-power card is a
+  placeholder pending a validated distribution/simulation; where a card has no rows, it says so in
+  words instead of drawing an empty figure.

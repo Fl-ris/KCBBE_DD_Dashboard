@@ -1,6 +1,6 @@
 setting,value
 dataset,all
-built_at_utc,2026-12-22 19:47:31 UTC
+built_at_utc,2026-12-23 22:19:24 UTC
 r_version,R version 4.6.1 (2026-06-24)
 results_dir,~/Documenten/Dataset/DubbeleDijken/all/results
 logs_dir,~/Documenten/Dataset/DubbeleDijken/all/logs
@@ -20,8 +20,6 @@ ancombc2_coverage,"QIIME2 step 11 supplies ANCOM-BC2 results for farming, crop a
 analysis_permutations,"999 permutations per test (the pre-registered setting is 999; change it in config.yaml, and note that a p-value from N permutations cannot fall below 1/(N+1))"
 analysis_indicator_p_kept,indicator rows are published down to p <= 0.2; a figure counts p < 0.05
 analysis_rank,the rank the dashboard displays everywhere: genus
-analysis_power_target,0.8 analytic power target
-analysis_power_anchors,"curve multipliers 0.25, 0.5, 1, 2 of the ANCOM-BC2 median MDE"
 soil_screen_strata,"pooled (plain Spearman per amplicon) and adjusted (partial Spearman with farming practice and sampling date residualised out); 4 diversity metrics x every soil variable x every amplicon x 2 strata, one row per library pair"
 soil_screen_fdr,"Benjamini-Hochberg q within each amplicon x stratum family; significant = q < 0.05; pairs under 8 libraries carry a caveat instead of a test. At these sample sizes the detectable effect is around |rho| 0.45, so few survivors are the expected result, not a failure."
 field_periods_published,"9 management periods, 36 parcels, from DubbeleDijk_field_metadata.xlsx [DD Field map]"

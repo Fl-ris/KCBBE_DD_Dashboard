@@ -1,7 +1,7 @@
 # Known caveats
 
 Caveats to show next to the numbers. The machine-readable versions live in `run_info`
-(the `caution_*` settings, permutation counts, and analytic-power settings) —
+(the `caution_*` settings and permutation counts) —
 the [generated provenance page](../_gen/provenance.md) renders them all;
 this page collects the ones that need a sentence of context.
 
@@ -40,7 +40,8 @@ this page collects the ones that need a sentence of context.
   `soil_correlations` screens every diversity metric against every soil variable, but only
   the measured ones enter it: Bi, In, Sc and Y are empty columns in the ICP workbook and ITS
   carries no Faith's PD, so those pairs are published with a caveat rather than a test. With
-  26-43 libraries and 80 tests per family the detectable effect is around |rho| 0.45, so a
+  26-43 libraries and 80 tests per family the detectable effect is around |rho| 0.45; libraries
+  are technical repeats, so a confirmatory analysis should use plot × date units. So a
   null at q < 0.05 is the expected shape of the answer, not a failure - read the closest
   misses the dashboard lists as hints.
 - **Purity QC cannot be used as an exclusion rule here.** 98 of 192 libraries carry a

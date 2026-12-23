@@ -4,8 +4,8 @@ The static figure set is listed in `plot_manifest`, with one script per section:
 `00_overview` (read flow, design, field map, depths and QC), `10_alpha` (diversity and
 rarefaction), `20_beta` (ordination and distance tests), `30_taxonomy` (composition and
 prevalence), and `40_da` (the imported ANCOM-BC2 volcano plus the separate indicator analysis).
-The dashboard additionally renders effect-bar, analytic-power and pseudo-count-sensitivity cards
-from `da_qiime`, `power_mde` and `da_sensitivity`.
+The dashboard additionally renders effect-bar and pseudo-count-sensitivity cards from
+`da_qiime` and `da_sensitivity`; its analytic-power card is a placeholder.
 
 The differential-abundance figures read those published tables. They do not refit a model, shrink
 effects, or compare counting units. If a published table has no rows
