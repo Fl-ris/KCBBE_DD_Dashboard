@@ -13,7 +13,7 @@ finds it, and what breaks when either side changes.
 | `pipeline/out/faprotax_groups.csv`, `faprotax_coverage.csv` | the Functional analysis tab | not in the database; written by `pipeline/faprotax.R` |
 | `pipeline/out/picrust2_abundance.csv`, `picrust2_summary.csv`, `da_functional.csv` | the PICRUSt2 sub-tab | not in the database; the rows come from `functional_dataset` (strat16) until the full run has step 12 |
 | `pipeline/out/step_summaries.csv` | the QC step log | read directly by `step_log()`; the database also carries the normalized/source summary facts where applicable |
-| `pipeline/plots/composition/composition.csv` | the composition pies | written by `pipeline/composition.R`, read once per session |
+| `pipeline/plots/composition/composition.csv` | the composition pies | written by `pipeline/run.R composition` (`R/figure_sections.R`), read once per session |
 | `pipeline/empress/out/<amplicon>/` (ASV table, taxonomy, phylogeny) | the tree and the Sankey flows | written by `pipeline/empress/run.sh`; a missing file stops the figure with the script's name in the message |
 
 The database side of the contract — tables, keys, indexes, views — is

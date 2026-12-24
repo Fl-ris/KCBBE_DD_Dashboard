@@ -1,7 +1,7 @@
 # Workflow stages
 
-The workflow is `pipeline/Snakefile` + `pipeline/stage.R` + `pipeline/config.yaml`. Each
-rule runs one stage of `stage.R` (`Rscript pipeline/stage.R <stage>`), with paths and
+The workflow is `pipeline/Snakefile` + `pipeline/run.R` + `pipeline/config.yaml`. Each
+rule runs one stage of `run.R` (`Rscript pipeline/run.R <stage>`), with paths and
 settings handed in as environment variables resolved from `config.yaml`.
 
 ```{mermaid}
@@ -37,7 +37,7 @@ flowchart TD
     Q --> FP
 ```
 
-| rule | stage.R | writes |
+| rule | run.R | writes |
 | --- | --- | --- |
 | `tables` | builds every source table, the three field-sheet tables and the two soil tables | source, field, soil and optional PICRUSt2 CSVs in `out/` |
 | `analysis` | the derived analyses and QIIME2 sensitivity projection | `out/{design_balance,beta_partition,indicator_species,da_sensitivity,soil_correlations}.csv` |
@@ -49,8 +49,8 @@ flowchart TD
 ## tables
 
 Reads the QIIME2 outputs and the metadata, then sweeps `out/` of every CSV that is not on
-the keep-list (`KEEP` in `stage.R`) so a previous design's tables cannot leak downstream.
-`run_tables()` in `30_tables.R` builds the source tables, including the imported
+the keep-list (`KEEP` in `run.R`) so a previous design's tables cannot leak downstream.
+`run_tables()` in `R/tables.R` builds the source tables, including the imported
 `da_qiime` ANCOM-BC2 results. The field sheets and two soil lab spreadsheets ride along
 in the same stage because `samples.csv` is published with the parcel columns
 `add_unit_position()` derives from `plot_position`. The stage also writes the optional
@@ -63,13 +63,13 @@ they are dropped on the way out.
 
 ## analysis
 
-Reads the published tables and the two soil tables, and runs the derived analyses (`50_analysis.R`)
+Reads the published tables and the two soil tables, and runs the derived analyses (`R/analyses.R`)
 with the permutation settings from `config.yaml`. `da_sensitivity` is a CSV projection of the same
 QIIME2 rows exposed by the SQL compatibility view; it does not refit a model. An analysis that
 produces nothing stops the run: a table that was never computed and a table whose result is empty
 look identical in a dashboard. The soil screen is the explicit optional exception and is skipped
 when its workbooks are unavailable. The exploratory spatial review is not a default output. See
-{doc}`scripts/50_analysis` and {doc}`analysis`.
+{doc}`scripts/analyses` and {doc}`analysis`.
 
 ## run_info
 
@@ -81,14 +81,14 @@ rather than publish a run record that cannot be read.
 
 ## figures
 
-Sources `plots_theme.R` and the five figure sections (`00_overview`, `10_alpha`,
-`20_beta`, `30_taxonomy`, `40_da`), runs `make_plots()`, and writes every PNG plus
+Sources `R/figures.R` and `R/figure_sections.R` (the five published sections `00_overview`,
+`10_alpha`, `20_beta`, `30_taxonomy`, `40_da`), runs `make_plots()`, and writes every PNG plus
 `plot_manifest.csv` - folder, title, caption, source tables, the ggplot render warnings,
 and whether the figure wrote. See {doc}`figures`.
 
 ## publish
 
-Builds the data dictionary (`build_dictionary()` in `70_dictionary.R`) and the normalized SQLite
+Builds the data dictionary (`build_dictionary()` in `R/database.R`) and the normalized SQLite
 database: `DB/database.sql` is executed first (with `PRAGMA foreign_keys = ON`), normalized facts
 are appended, and compatibility views are created. A fact whose columns stopped matching the
 schema fails here rather than drifting. The build writes to a `.building` temp file, checks
@@ -99,13 +99,14 @@ See {doc}`../database/schema`.
 
 ## The standalone scripts
 
-`composition` and `faprotax` are standalone scripts with explicit rules in the Snakefile.
-`composition` is in the default build (`rule all`) and redraws after the figure rule because
+`composition` and `faprotax` have explicit rules in the Snakefile. `composition` calls
+`run_composition()` from `R/figure_sections.R` through `run.R`; it is in the default build
+(`rule all`) and redraws after the figure rule because
 it lists the manifest as input. `faprotax` reads `samples.csv` plus the 16S feature table and
 taxonomy, and is included only when its external mapper checkout is complete.
 
 > **Note.** The tables sweep deletes `out/*.csv` it does not produce itself; its
-> keep-list (`KEEP` in `stage.R`) includes the FAPROTAX and PICRUSt2 summary tables,
+> keep-list (`KEEP` in `run.R`) includes the FAPROTAX and PICRUSt2 summary tables,
 > so the standalone rules can run in any order relative to the tables stage. When FAPROTAX
 > is disabled, the tables stage explicitly removes stale FAPROTAX CSV and plot outputs.
 

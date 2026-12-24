@@ -1,7 +1,7 @@
 # Figures
 
-The static figure set is listed in `plot_manifest`, with one script per section:
-`00_overview` (read flow, design, field map, depths and QC), `10_alpha` (diversity and
+The static figure set is listed in `plot_manifest`, with five sections in `R/figure_sections.R`.
+The published directories remain `00_overview` (read flow, design, field map, depths and QC), `10_alpha` (diversity and
 rarefaction), `20_beta` (ordination and distance tests), `30_taxonomy` (composition and
 prevalence), and `40_da` (the imported ANCOM-BC2 volcano plus the separate indicator analysis).
 The dashboard additionally renders effect-bar and pseudo-count-sensitivity cards from
@@ -20,7 +20,7 @@ figure with its caption beside it.
 Farming practices have one colour pair across every figure: **blue `#0072B2` is conventional,
 green `#009E73` is regenerative, grey `#b0b7bd` is a library with no farming practice** (the
 2024 baseline survey). They are set by `farm_fill()`, `farm_colour()` and `farm_shape()` in
-{doc}`scripts/plots_theme`, not by a palette call inside each figure. Where a figure already
+{doc}`scripts/figures`, not by a palette call inside each figure. Where a figure already
 spends colour on something else — the PCoA panels, which colour by crop, block or sample type —
 the practice moves to point **shape**. Vermillion `#d55e00` against grey is reserved for
 **flags**, such as an excluded library or a robust ANCOM-BC2 significance flag; it is never a

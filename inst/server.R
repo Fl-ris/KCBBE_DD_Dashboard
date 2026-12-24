@@ -105,7 +105,7 @@ server <- function(input, output, session) {
         cor_part_plot(AMP(), inp("corp", "model", "core"), inp("corp", "sch", "within_block"))
     })
 
-    # The soil scatter reads the two soil tables the pipeline publishes (60_soil.R); when
+    # The soil scatter reads the two soil tables the pipeline publishes (R/inputs.R); when
     # they are not in the database it says so in the card instead of drawing nothing.
     output$soil_scatter <- renderPlotly({
         soil_scatter_plot(AMP(), inp("soil", "metric", "shannon"),
@@ -113,7 +113,7 @@ server <- function(input, output, session) {
     })
 
     # The soil screen reads the soil_correlations table the pipeline's analysis stage publishes
-    # (50_analysis.R); like the scatter above it says so in the card when the table is absent.
+    # (R/analyses.R); like the scatter above it says so in the card when the table is absent.
     output$soil_corr_heat <- renderPlotly({
         soil_corr_heat(AMP(), inp("soilcorr", "stratum", "adjusted"))
     })

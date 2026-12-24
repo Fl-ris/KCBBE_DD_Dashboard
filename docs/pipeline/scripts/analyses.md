@@ -1,4 +1,4 @@
-# `50_analysis.R`
+# `pipeline/R/analyses.R`
 
 The derived analyses. The QIIME2 ANCOM-BC2 contrast remains in `da_qiime`; this file derives
 design, community and robustness summaries from the published tables rather than recalculating

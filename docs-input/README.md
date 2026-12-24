@@ -1,7 +1,7 @@
 # Public documentation input snapshot
 
 This directory mirrors the pipeline layout expected by `docs/_scripts/`. It was generated
-from the validated ANCOM-BC2 run of 2026-12-23: 33 normalized base tables, 45 compatibility
+from the validated ANCOM-BC2 run of 2026-12-24: 33 normalized base tables, 45 compatibility
 views, and 138 referenced figures. It contains only the inputs needed to build the documentation:
 
 - `pipeline/out/data_dictionary.csv`

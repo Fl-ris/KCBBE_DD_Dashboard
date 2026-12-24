@@ -79,7 +79,7 @@ environment, not by an R package loaded into this pipeline.
 ## Outputs are overwritten on every run
 
 The `tables` stage first deletes CSVs in `out/` that it no longer produces, so a previous design's
-tables can never leak into the database. The keep-list is `KEEP` in {doc}`scripts/stage`:
+tables can never leak into the database. The keep-list is `KEEP` in {doc}`scripts/run`:
 everything the workflow publishes, plus the FAPROTAX tables and the CSV-only PICRUSt2
 and functional sidecars written by the standalone rules. When FAPROTAX is disabled, the tables stage removes
 its stale CSV and plot outputs instead of leaving them looking current.

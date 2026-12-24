@@ -8,14 +8,14 @@ library(DBI)
 library(data.table)
 
 # ---- The published tables ---------------------------------------------------------------
-# The pipeline writes pipeline/out/database.db and pipeline/composition.R writes the pie
+# The pipeline writes pipeline/out/database.db and pipeline/run.R composition writes the pie
 # table next to its figures. Those stay in the pipeline repo: KCBBE_DIR points at its root, or it
 # is found by name next to this checkout.
 
 TAX_RANKS <- c("kingdom", "phylum", "class", "order", "family", "genus")
 TAX_RANK_COLOURS <- c("#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2", "#937860", "#DA8BC3")
 
-# One colour per farming practice, as pipeline/plots_theme.R fixes them across the figures.
+# One colour per farming practice, as pipeline/R/figures.R fixes them across the figures.
 FARM_LEVELS <- c("conventional", "regenerative", "2024 baseline")
 FARM_COLOURS <- c(conventional = "#0072B2", regenerative = "#009E73", "2024 baseline" = "#b0b7bd")
 FARM_SHAPES <- c(conventional = 16, regenerative = 17, "2024 baseline" = 1)
@@ -162,14 +162,14 @@ sankey_plot <- function(sample_ids, amp, top, label) {
                                            nrow(nodes), sum(x$pct))))
 }
 
-#' composition.csv as pipeline/composition.R writes it, read once per session.
+#' composition.csv as pipeline/run.R composition writes it, read once per session.
 comp_tbl <- local({
     cached <- NULL
     function() {
         if (is.null(cached)) {
             f <- file.path(pipe_root(), "pipeline", "plots", "composition", "composition.csv")
             if (!file.exists(f)) {
-                stop(f, " is missing - run Rscript pipeline/composition.R")
+                stop(f, " is missing - run Rscript pipeline/run.R composition")
             }
             cached <<- as.data.table(read.csv(f))
         }
@@ -179,13 +179,13 @@ comp_tbl <- local({
 
 #' The selected libraries' composition as one pie: reads pooled over `sample_ids`, the top `top`
 #' taxa named, the rest folded into "other", in the Set2 colours and slice order of
-#' pipeline/composition.R.
+#' pipeline/run.R composition.
 pie_plot <- function(amp, sample_ids, top) {
     comp <- comp_tbl()
     shiny::validate(shiny::need(length(sample_ids) > 0, "No libraries match this selection."))
     x <- comp[amplicon == amp & scope_id %in% sample_ids, .(reads = sum(reads)), by = "taxon"]
     shiny::validate(shiny::need(nrow(x) > 0,
-                        paste(amp, "libraries are not in composition.csv - run", "Rscript pipeline/composition.R")))
+                        paste(amp, "libraries are not in composition.csv - run", "Rscript pipeline/run.R composition")))
     # sort before truncating: the grouped sum above comes back in taxon-name order, so cutting
     # first would keep the alphabetically first taxa instead of the most abundant ones
     setorder(x, -reads)
@@ -368,13 +368,13 @@ alpha_plot <- function(amp, metric, cohort = NULL) {
 
 # ---- Quality control ---------------------------------------------------------------------
 # The dashboard half of the pipeline's overview: how the libraries were made and where they
-# failed. pipeline/00_overview.R draws the same figures once, for the manuscript and its figure
+# failed. pipeline/R/figure_sections.R draws the same figures once, for the manuscript and its figure
 # audit; these rebuild them here from the published tables rather than from those PNGs, so the
 # reader can put one amplicon, one practice or one sampling date in the picture and still be reading
 # numbers off the same run. The two stay in step through pipeline/out/database.db, which is
 # why a rerun of the pipeline is all this tab ever needs.
 #
-# Two colour rules carry over from pipeline/plots_theme.R: the farming practices keep the blue and
+# Two colour rules carry over from pipeline/R/figures.R: the farming practices keep the blue and
 # green they have in every other figure of this dashboard, and vermillion means flagged and never
 # a practice. The step palettes belong to their own legends and say nothing about farming.
 #
@@ -874,7 +874,7 @@ qc_metrics <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 }
 
 # ---- Alpha diversity -------------------------------------------------------------------
-# The dashboard's copy of pipeline/10_alpha.R: within-library diversity per group, the step 10
+# The dashboard's copy of pipeline/R/figure_sections.R: within-library diversity per group, the step 10
 # Kruskal-Wallis tests behind the group differences, and the rarefaction curves that say whether
 # the shared depth was enough to compare richness at all. pipeline/ keeps its static set for the
 # manuscript; these read the same published tables (samples, alpha_tests, scope_metrics,
@@ -882,7 +882,7 @@ qc_metrics <- function(x, band = QC_BAND_DEFAULT, a230_min = QC_A230_DEFAULT) {
 # instead of opening one PNG per combination.
 #
 # The colour rule carries over: the farming practices are the blue and green of every other figure, the
-# sampling dates are the grey-amber-magenta of pipeline/plots_theme.R, and the red-yellow-green of
+# sampling dates are the grey-amber-magenta of pipeline/R/figures.R, and the red-yellow-green of
 # the p-value heatmap belongs to that heatmap alone - green there is a high p, not regenerative.
 
 # The grouping variables the published tests cover, plus block, which the alpha figures draw but
@@ -1197,13 +1197,13 @@ alpha_cross_plot <- function(cohort = NULL) {
 }
 
 # ---- Taxonomy -------------------------------------------------------------------------------
-# The dashboard's copy of pipeline/30_taxonomy.R: what is in the libraries, at the rank a reader
+# The dashboard's copy of pipeline/R/figure_sections.R: what is in the libraries, at the rank a reader
 # picks, how evenly it is spread over them, and how deep the names actually reach. pipeline/ keeps
 # its static PNG set for the manuscript and its figure audit; these rebuild the same figures from
 # the published tables (taxa, taxa_abundance, samples) so the reader can put one amplicon, one rank,
 # one practice or one sampling date in the picture instead of opening one PNG per combination.
 #
-# The colour rule carries over from pipeline/plots_theme.R: the farming practices are the blue and green
+# The colour rule carries over from pipeline/R/figures.R: the farming practices are the blue and green
 # every other figure here uses, and the taxon palette and the YlGnBu read-share ramp belong to their
 # own legends and say nothing about farming. What must not change from bar to bar is what a colour
 # means, which is why the taxa a figure names are picked over the whole figure and not per bar.
@@ -1252,7 +1252,7 @@ taxon_fill <- function(palette = "Spectral", keys = 2, other = TX_OTHER, ...) {
 #' Add a sampling-date filter to a WHERE clause; "" is what the inputs send for "no date filter".
 #' The n most abundant taxa keep their name, the rest is summed into one 'other' row per bar.
 #'
-#' A port of 30_taxonomy.R::top_other(). `by` is what one bar of the figure is, `pick_by` chooses
+#' A port of R/figure_sections.R::top_other(). `by` is what one bar of the figure is, `pick_by` chooses
 #' which taxa keep their name: picking per bar would find the twelve most abundant genus twelve
 #' times in a per-library table and give a reader twelve colours for one taxon, so composition
 #' figures pick over the whole figure (pick_by = character(0)) and collapse the lumped rows per bar.
@@ -1602,7 +1602,7 @@ top_organisms_plot <- function(x, amp, rank, n = 20L, n_selected = NULL) {
 }
 
 # ---- Differential abundance ---------------------------------------------------------------
-# These figures read the QIIME2 ANCOM-BC2 results published by pipeline/40_da.R. The model,
+# These figures read the QIIME2 ANCOM-BC2 results published by pipeline/R/figure_sections.R. The model,
 # replicate units, natural-log effect sizes, q-values and pseudo-count sensitivity verdicts are
 # imported; the dashboard does not refit or recalculate the taxonomic contrast. The indicator
 # analysis remains a separate, explicitly labelled question.
@@ -1838,9 +1838,9 @@ da_methods_note <- function(amp = "ITS") {
 
 # ---- Correlations: PERMANOVA / PERMDISP and variance partitioning -----------------------------
 # Two published tables carry this tab, and neither model is recomputed here: beta_tests holds the
-# PERMANOVA and PERMDISP of every grouping variable at every distance (pipeline/20_beta.R), and
+# PERMANOVA and PERMDISP of every grouping variable at every distance (pipeline/R/figure_sections.R), and
 # beta_partition the adjusted R2 of each design term in a redundancy analysis on the plot x date
-# units, permuted within block or within date (pipeline/50_analysis.R).
+# units, permuted within block or within date (pipeline/R/analyses.R).
 
 COR_VARS <- c(farming_practices = "farming practice", covered_crop = "covered crop",
               sampling_date = "sampling date")
@@ -1860,7 +1860,7 @@ COR_P_SCALE <- list(c(0, "#a50026"), c(0.1, "#d73027"), c(0.2, "#fc8d59"), c(0.3
                     c(0.4, "#e6f598"), c(0.5, "#ffffbf"), c(0.6, "#d9ef8b"), c(0.7, "#a6d96a"),
                     c(0.8, "#66bd63"), c(0.9, "#1a9850"), c(1, "#006837"))
 
-#' The PERMANOVA / PERMDISP rows of one amplicon, as pipeline/20_beta.R published them.
+#' The PERMANOVA / PERMDISP rows of one amplicon, as pipeline/R/figure_sections.R published them.
 cor_tests <- function(amp = "16S") {
     d <- sql("SELECT * FROM beta_tests WHERE amplicon = ?", list(amp))
     shiny::validate(shiny::need(nrow(d) > 0,
@@ -1963,7 +1963,7 @@ cor_part_plot <- function(amp = "16S", model = "core", scheme = "within_block") 
 }
 
 # ---- Soil chemistry against diversity -------------------------------------------------
-# The two soil tables the pipeline publishes from the lab spreadsheets (60_soil.R):
+# The two soil tables the pipeline publishes from the lab spreadsheets (pipeline/R/inputs.R):
 # moisture and ash on the wet weight as delivered, elements in mg/kg wet weight as
 # delivered - not dry-weight normalised, the workbook's own note leaves that open. Both
 # are keyed by the soil_ID the samples table calls sample_id; a soil sample that was
@@ -2019,7 +2019,7 @@ soil_scatter_plot <- function(amp = "16S", metric = "shannon", var = "moisture_p
                                            font = list(size = 13, color = "#495057"))))
     if (is.null(d))
         return(empty(sprintf(
-            "The %s table is not published: run the pipeline with the soil spreadsheets (60_soil.R) and rebuild the database.",
+            "The %s table is not published: run the pipeline with the soil spreadsheets (pipeline/R/inputs.R) and rebuild the database.",
             soil_table_of(var))))
     if (nrow(d) < 3L)
         return(empty("Fewer than three libraries carry both sides of this pair."))

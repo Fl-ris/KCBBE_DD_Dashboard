@@ -80,7 +80,7 @@ The old polymorphic `taxa_abundance.scope_id` key is no longer stored in the bas
 
 ## How the database is built
 
-The `publish` stage ({doc}`../pipeline/scripts/stage`) writes to a `database.db.building` temp
+The `publish` stage ({doc}`../pipeline/scripts/run`) writes to a `database.db.building` temp
 file: execute the schema with `PRAGMA foreign_keys = ON`, append normalized facts with
 `dbAppendTable` (which checks column names), create the views, check `PRAGMA foreign_key_check`,
 synchronize `data_dictionary.csv` with the actual tables and views, run `VACUUM`, then rename

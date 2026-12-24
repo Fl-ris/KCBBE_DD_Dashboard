@@ -7,14 +7,14 @@ workflow never reads this folder. They print results; they do not gate the build
 Rscript dev/fig_audit.R [name pattern]          # rebuild every figure, save nothing
 Rscript dev/paren_balance.py FILE...            # comment/string-aware bracket check for R files
 Rscript dev/probe_fieldmeta.R                   # field-map, layout and sequencing-run readers
-Rscript dev/probe_analysis.R [n_perm]           # current 50_analysis.R tables from ../out
+Rscript dev/probe_analysis.R [n_perm]           # current R/analyses.R tables from ../out
 Rscript dev/probe_indicators.R [n_perm]         # the indicator run on its own
 Rscript dev/seasonality.R                       # seasonal checks and imported DA rows
 ```
 
 **`fig_audit.R`** rebuilds figures without saving PNGs and reports empty layers, missing legend
 keys, empty facets, NaN values and ggplot warnings. The checks live in `v_audit()` in
-`plots_theme.R`; the exit status is always zero because this is a review aid.
+`R/figures.R`; the exit status is always zero because this is a review aid.
 
 **`paren_balance.py`** is a pre-flight for edits to R scripts with long string literals.
 

@@ -1,7 +1,7 @@
-# `30_tables.R`
+# `pipeline/R/tables.R`
 
 Builds every dashboard table from the QIIME2 outputs; `run_tables()` returns the named
-list that {doc}`stage` writes to CSV + SQLite.
+list that {doc}`run` writes to CSV + SQLite.
 
 Conventions:
 

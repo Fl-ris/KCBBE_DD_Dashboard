@@ -2,7 +2,7 @@
 """gen_dictionary.py - the data dictionary page, from out/data_dictionary.csv.
 
 One page, every table, every column: the pipeline builds the dictionary from the written
-tables (70_dictionary.R), so this page cannot drift from the data.
+tables (R/database.R), so this page cannot drift from the data.
 """
 
 from collections import OrderedDict
@@ -36,7 +36,7 @@ def main() -> None:
         "",
         f"Every table and every column of the published database - {len(tables)} tables, "
         f"{n_cols} columns - as the pipeline itself describes them. The dictionary is built "
-        f"from the written tables by `70_dictionary.R`, so it cannot drift from the data; "
+        f"from the written tables by `R/database.R`, so it cannot drift from the data; "
         f"the conventions that are easy to get wrong from a database alone (empty string "
         f"vs NA, which fold change is the headline, which unit a p-value belongs to) are "
         f"in the descriptions. The table catalog in prose is in "
