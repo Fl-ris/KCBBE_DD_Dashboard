@@ -116,7 +116,7 @@ ui <- page_fluid(
             card(card_header("Selected libraries at a glance"),
                  DT::DTOutput("what_summary"),
                  card_footer(p(class = "small text-muted",
-                   "Both markers of every selected core: depth, richness, Shannon and the most",
+                   "Every marker of every selected core: depth, richness, Shannon and the most",
                    "abundant genus. Diversity numbers are computed at the shared rarefied depth; a",
                    "library set aside for too few reads has none.")),
                  full_screen = TRUE),

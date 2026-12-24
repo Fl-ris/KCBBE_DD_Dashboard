@@ -57,9 +57,12 @@ selection_server <- function(id) {
         # the amplicon picker: whatever the published samples table carries, 16S first
         observe({
             ch <- amp_choices()
-            updateSelectInput(session, "amp", choices = ch,
-                              selected = isolate(input$amp) %||%
-                                  (if ("16S" %in% ch) "16S" else ch[[1]]))
+            selected <- isolate(input$amp)
+            if (length(selected) != 1L || is.na(selected) || !nzchar(selected) ||
+                !(selected %in% ch)) {
+                selected <- if ("16S" %in% ch) "16S" else unname(ch[[1]])
+            }
+            updateSelectInput(session, "amp", choices = ch, selected = selected)
         })
 
         # the core picker: its choices follow the amplicon switch, and the picked cores the

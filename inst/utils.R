@@ -1992,8 +1992,8 @@ soil_scatter_rows <- function(amp = "16S", metric = "shannon", var = "moisture_p
     if (!(metric %in% names(SOIL_METRICS))) stop("unknown diversity metric: ", metric, call. = FALSE)
     if (!(var %in% names(SOIL_VARS))) stop("unknown soil variable: ", var, call. = FALSE)
     st <- soil_table_of(var)
-    published <- sql("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-                     list(st))$name
+    published <- sql("SELECT name FROM sqlite_master
+                      WHERE type IN ('table', 'view') AND name = ?", list(st))$name
     if (!length(published)) return(NULL)
     s <- sql(sprintf("SELECT sample_id, farming_practices, `%s` FROM samples
                       WHERE amplicon = ?", metric), list(amp))
@@ -2048,7 +2048,8 @@ soil_scatter_plot <- function(amp = "16S", metric = "shannon", var = "moisture_p
 #' soil_correlations table published them, best (lowest BH q) first. NULL when the table is not
 #' published, so the caller can say why there is nothing to draw instead of drawing an empty frame.
 soil_corr_rows <- function(amp = "16S", stratum = "adjusted") {
-    published <- sql("SELECT name FROM sqlite_master WHERE type = 'table'
+    published <- sql("SELECT name FROM sqlite_master
+                      WHERE type IN ('table', 'view')
                       AND name = 'soil_correlations'")$name
     if (!length(published)) return(NULL)
     d <- sql("SELECT * FROM soil_correlations

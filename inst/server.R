@@ -297,7 +297,8 @@ server <- function(input, output, session) {
     tx_tbl <- reactive(tx_taxa_table(AMP(), inp("txta", "rank", "genus")))
 
     output$tx_taxa <- DT::renderDT({
-        d <- tx_tbl()
+        # The lookup button is display-only; do not mutate the reactive table used by the CSV download.
+        d <- data.table::copy(tx_tbl())
         d[, dossier := dossier_btn("organism", taxon, AMP())]
         setcolorder(d, "dossier")
         p <- DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
@@ -442,7 +443,12 @@ server <- function(input, output, session) {
 
     # ---- What is in the selected samples ------------------------------------------------------
     output$what_summary <- DT::renderDT({
-        p <- DT::datatable(what_summary(cohort$libs_all()), rownames = FALSE, selection = "none",
+        d <- what_summary(cohort$libs_all())
+        # DT's colnames are positional: keep the data in exactly the displayed order.
+        setcolorder(d, c("amplicon", "sample_id", "sampling_date", "practice",
+                         "reads_filtered", "observed_features", "n_genera_observed",
+                         "shannon", "top_genus", "top_genus_pct"))
+        p <- DT::datatable(d, rownames = FALSE, selection = "none",
                            colnames = c("amplicon", "library", "sampling date", "farming practice",
                                         "filtered reads", "observed ASVs", "genera seen",
                                         "Shannon", "top genus", "% of top genus"),
@@ -459,14 +465,17 @@ server <- function(input, output, session) {
     output$what_organism <- DT::renderDT({
         d <- what_organism(cohort$libs_all(), input$what_term)
         d[, dossier := dossier_btn("organism", taxon, amplicon)]
-        setcolorder(d, "dossier")
+        # Merge() and adding the lookup button do not produce a stable display order. Set it
+        # explicitly because DT's colnames are positional, not keyed to the data columns.
+        setcolorder(d, c("dossier", "amplicon", "rank", "taxon", "sample_id",
+                         "practice", "sampling_date", "reads", "pct"))
         DT::datatable(d, rownames = FALSE, selection = "none", escape = FALSE,
                       colnames = c("lookup", "amplicon", "rank", "taxon", "library",
                                    "farming practice", "sampling date", "reads", "% of library"),
                       options = list(pageLength = 12, scrollX = TRUE, scrollY = "420px",
                                      dom = "tip", autoWidth = FALSE,
                                      columnDefs = dt_widths(c(40, 70, 75, 230, 135, 115, 110, 80,
-                                                              95), right = c(7L, 8L))))
+                                                              95), right = c(8L, 9L))))
     })
 
     # ---- Top organisms tab ------------------------------------------------------------------
